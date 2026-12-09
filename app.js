@@ -1444,6 +1444,7 @@ function buildMenu() {
   // calcMacro רץ בכל בנייה, אז ההפחתה כאן זמנית מטבעה (משוחזר בסוף הפונקציה לתצוגה).
   const fullTarget = S.target;
   const fullProt = S.proteinG;
+  const fullFat = S.fatG, fullCarb = S.carbG;   // ⚠️ עד 09/12/2026 שומן ופחמימה לא שוחזרו (ראו בסוף)
   let treatMeal = null, treatWarn = null, treatProt = 0;
   // פינוק-ארוחה: נשלף מתוך S.treats ויקבל את המקום של ארוחה. השאר (אם יש) — כרטיס הפינוק הרגיל.
   const mtIds  = mealTreatIds(S.treats);
@@ -1609,6 +1610,9 @@ function buildMenu() {
   }
 
   S.target = fullTarget;                    // שחזור היעד המלא לתצוגה ולפס ההתקדמות
+  // וגם שומן ופחמימה (09/12/2026). נשארו מוקטנים אחרי כל בנייה עם פינוק, ו-rebalanceDay מחסיר
+  // מהם שוב את הפינוק הנעול ⇒ ספירה כפולה באיזון באותו ביקור (שומן 50 ⇒ 22 ⇒ רצפת 10).
+  S.fatG = fullFat; S.carbG = fullCarb;
   // פינוק-ארוחה חוזר למקום ולשעה של הארוחה שהחליף. origType נשמר כדי שאפשר יהיה להחזיר אותה.
   if (mtSlot) {
     const tm = { label: mtSlot.label, icon: mtSlot.icon, time: mtSlot.time, pct: 0, tag: mtSlot.tag,

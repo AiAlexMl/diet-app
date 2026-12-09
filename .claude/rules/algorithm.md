@@ -281,3 +281,7 @@ Liked foods always outrank non-liked (liked group comes first); both groups are 
 - `fib` — fiber grams for the served portion (`f.fib || 0`); meals sum it to `totFib`, daily total shown in the summary as "X g / יעד ~Y g" against the `DAY.fibG` snapshot ("~" because DB fiber values are approximate; old saved days without `fibG` fall back to number-only)
 
 **Per-meal realism caps** (`mkItem`): bread ≤2 slices (pita 1); **fruit ≤ ~200 g/meal** (clementine→2, banana/apple→1, small dates stay generous) — so a single meal never shows an unrealistic fruit/bread pile even when the calorie budget would allow it.
+
+## Fat/carb targets restored after a treat build (09/12/2026)
+
+`buildMenu` reduced `S.fatG` / `S.carbG` by the treats' fat/carbs and, unlike `S.target` and `S.proteinG`, **never restored them** (180/180 meal-treat builds left fat 22 instead of 50). Nothing displays them, but `rebalanceDay` in the same visit subtracts the locked treat again — a double count. Now saved as `fullFat`/`fullCarb` and restored beside `S.target`. Measured: **0 of 2,736 harness menus changed** (both modes); daily fat after "אכלתי משהו אחר" on a falafel day 89% → 101% of target (burger 102→103, shawarma 107→107 — the engine balances mostly on calories, so the effect was small). Test: `internal/fat-restore-test.mjs` (fails on the pre-fix code).
