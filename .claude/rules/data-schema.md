@@ -104,4 +104,4 @@ Separate `TREATS` array (not in `DB` — never shown in the like/avoid grids). S
 ## Sweet toppings (דבש 111, סילן 112)
 DB foods with tag `sweet_topping` + `topping:true` — appear only via the optional sweet-topping slot in breakfast templates (yogurt_bowl/porridge/oats_water), independently (none/honey/silan). Honey (111) is **not vegan** (excluded in `allowed()`); silan (112) is. Olives (93) are now per-unit (`unitG:5`, `plural:"זיתים"`); `recalcSalad`'s `fmtPart` snaps plural foods to "N זיתים".
 
-## Next available IDs: 18–19, 28–32, 59, 113+ (treats: 215+)
+## Next available IDs: 18–19, 28–32, 59, 113+ (treats: 217+)

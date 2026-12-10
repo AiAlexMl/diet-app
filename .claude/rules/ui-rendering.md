@@ -36,7 +36,7 @@ paths:
 
 ## Menu Rendering (`renderMenu` → `renderDay` → `dayHtml`)
 
-`renderMenu()` = build path: `buildMenu()` → wraps result in `DAY` (+ warnings/labels snapshot) → `saveDay()` → `renderDay()`. `renderDay()` is a thin shell: `#menu-output.innerHTML = dayHtml(DAY, {})` + `updateDayProgress()` + `updateFavHeart()` + `goTo(4)` — used both after build and on restore-from-localStorage. Removed meals (`m.removed`, set by day-correction) are skipped.
+`renderMenu()` = build path: `buildMenu()` → wraps result in `DAY` (+ warnings/labels snapshot) → `saveDay()` → `renderDay()`. `renderDay()` is a thin shell: `#menu-output.innerHTML = dayHtml(DAY, {})` + `updateDayProgress()` + `updateFavHeart()` + `goTo(2)` — used both after build and on restore-from-localStorage. Removed meals (`m.removed`, set by day-correction) are skipped.
 
 **`dayHtml(day, {readOnly, title})`** is the shared HTML builder. `readOnly: true` (used by the account/history modal in supabase-client.js) drops all interactive chrome: `#day-progress`, treat-bar, noteAction button, `meal-card-N` ids (so `toggleEaten`'s in-place updates never hit the modal copy), edit/remove buttons, `.meal-actions`, bottom actions, `.coach-cta`. `title` overrides the header.
 
@@ -139,10 +139,4 @@ Shown on page load via HTML (`.disclaimer-overlay` always visible at start). `cl
 
 ## Save / Print to PDF (implemented)
 
-The menu screen has a "📄 שמירת התפריט" button → `window.print()`. A `@media print` block in `style.css` hides the interactive chrome (nav / treat-bar / progress / eaten+edit buttons / `.coach-cta` / step-bar) so the browser's "save as PDF" yields a clean menu-only sheet — no build step, no library.
-
-## Planned Features
-
-- Interactive food swap on the menu screen
-- Coach/trainer version
-- Integration with FoodsDictionary API
+The menu screen has a "📄 שמירה כ-PDF" button → `window.print()`. A `@media print` block in `style.css` hides the interactive chrome (nav / treat-bar / progress / eaten+edit buttons / `.coach-cta` / step-bar) so the browser's "save as PDF" yields a clean menu-only sheet — no build step, no library.
