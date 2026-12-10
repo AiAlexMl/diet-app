@@ -53,7 +53,11 @@
     if (!id) { id = crypto.randomUUID(); lsSet('shapeat-anon', id); }
     return id;
   }
+  // עותק מקומי (קובץ או שרת פיתוח) אינו משתמש: לפני 10/12/2026 כל תצוגה לפני העלאה נרשמה
+  // במאגר החי, ונראתה כמו משתמש שחוזר.
+  const LOCAL_COPY = location.protocol === 'file:' || /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
   function track(type, props) {
+    if (LOCAL_COPY) return;
     if (evtCount++ > 30) return;               // תקרת אירועים לסשן
     try {
       sb.from('events').insert({
