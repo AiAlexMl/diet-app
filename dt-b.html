@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <!-- השם העברי בכותרת ובתיאור (12/08/2026): הוא לא הופיע באתר ולו פעם אחת, ולכן
+       חיפוש "שייפיט" בגוגל לא הוביל לכאן כלל. התגלה כשאלכס אמר לחבר "תיכנס לאתר
+       שלי" והחבר **חיפש בעברית** במקום להקליד כתובת, ונחת אצל עסק אחר בשם דומה. -->
+  <title>ShapEat · שייפיט | תפריט תזונה אישי</title>
+  <!-- דף בדיקה זמני: מצב כהה בדפדפן סמסונג (17/12/2026). למחוק אחרי הבדיקה. -->
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="color-scheme" content="light dark">
+  <style>:root { color-scheme: light; }</style>
+  <meta name="description" content="ShapEat (שייפיט): בנה תפריט תזונה אישי בחינם, מותאם ליעד שלך (חיטוב/שמירה/מסה), בעברית ולאוכל ישראלי. עם מעקב יומי והחלפות.">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="ShapEat | תפריט תזונה אישי">
+  <meta property="og:description" content="בנה תפריט תזונה אישי בחינם, מותאם ליעד שלך, בעברית, לאוכל ישראלי.">
+  <meta property="og:image" content="https://shapeat.co.il/brand/AVATAR-shapeat.jpg">
+  <meta property="og:image:width" content="1024">
+  <meta property="og:image:height" content="1024">
+  <meta property="og:url" content="https://shapeat.co.il/">
+  <meta name="twitter:card" content="summary">
+  <link rel="icon" type="image/png" href="brand/AVATAR-shapeat.png">
+  <!-- ?v= — GitHub Pages מקשש קבצי JS/CSS בעקשנות, ובלי זה מכשיר שכבר ביקר
+       ממשיך להריץ גרסה ישנה גם אחרי פריסה. זה בדיוק מה שקרה ב-09/08: ארבעה
+       תיקונים רצופים לא הגיעו לטלפון, ורדפנו אחרי באג שכבר תוקן.
+       ⚠️ בכל שינוי ב-js/css — להעלות את המספר הזה (תאריך YYYYMMDD). -->
+  <link rel="stylesheet" href="style.css?v=20261113b">
+  <script src="coach-theme.js?v=20261113b"></script>
+</head>
+<body>
+<div style="position:fixed;bottom:0;left:0;z-index:99999;background:#111;color:#fff;font:12px sans-serif;padding:2px 6px">גרסה ב: light dark + CSS light</div>
+
+<!-- מסך פתיחה (splash) — פעם אחת לכל session, מכבד prefers-reduced-motion -->
+<div class="splash" id="splash" aria-hidden="true">
+  <div class="splash-inner">
+    <img class="splash-logo" src="brand/AVATAR-shapeat.png" alt="">
+    <div class="splash-word">Shap<span>Eat</span></div>
+  </div>
+</div>
+<script>
+  (function () {
+    var s = document.getElementById('splash');
+    if (!s) return;
+    var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    var seen = false;
+    try { seen = sessionStorage.getItem('se-splash') === '1'; } catch (e) {}
+    if (reduce || seen) { s.remove(); return; }
+    try { sessionStorage.setItem('se-splash', '1'); } catch (e) {}
+    s.classList.add('run');
+    setTimeout(function () { if (s && s.parentNode) s.remove(); }, 1500);
+  })();
+</script>
+
+<div class="app-wrapper" id="app">
+
+  <header>
+  <!-- לוגו -->
+  <div class="app-logo" onclick="goHome()" role="button" tabindex="0" aria-label="דף הבית"
+       title="דף הבית" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();goHome();}">
+    <img class="logo-img" src="brand/AVATAR-shapeat.png" alt="ShapEat">
+    <div class="logo-stack">
+      <span class="logo-text">Shap<span class="logo-eat">Eat</span></span>
+      <span class="logo-tag">תפריט תזונה אישי</span>
+    </div>
+  </div>
+
+  <!-- שורת התקדמות -->
+  <!-- שלושה שלבים: פרטים ← העדפות ← תפריט. בחירת מאכלים ירדה מהמסלול (31/08/2026)
+       והפכה לחלון אופציונלי, כי ברירת המחדל היא לתת למנוע לבנות. -->
+  <div class="step-bar">
+    <!-- לחיץ (10/11/2026): הדרך לחזור לפרטים/להעדפות מתוך התפריט בלי איפוס, בלי להוסיף כפתור למסך -->
+    <div class="step active" id="s0" role="button" tabindex="0" aria-label="פרטים אישיים" onclick="stepNav(0)"></div>
+    <div class="step"        id="s1" role="button" tabindex="0" aria-label="העדפות תזונה" onclick="stepNav(1)"></div>
+    <div class="step"        id="s2" role="button" tabindex="0" aria-label="התפריט" onclick="stepNav(2)"></div>
+  </div>
+  </header>
+
+  <main>
+  <!-- ══ מסך 1: פרטים אישיים ══ -->
+  <div class="screen active" id="screen-0">
+    <h1 class="screen-title">פרטים אישיים</h1>
+    <div class="screen-sub">נחשב את הצרכים התזונתיים שלך</div>
+
+    <div class="section">
+      <div class="grid-3">
+        <div class="field"><label for="age">גיל</label><input type="number" id="age" value="28" min="18" max="60"></div>
+        <div class="field"><label for="height">גובה (ס"מ)</label><input type="number" id="height" value="178" min="140" max="220"></div>
+        <div class="field"><label for="weight">משקל (ק"ג)</label><input type="number" id="weight" value="80" min="40" max="200"></div>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="sec-title">מין</div>
+      <div class="toggle-group">
+        <button class="toggle-btn active" id="male-btn"   onclick="setGender('male')">זכר</button>
+        <button class="toggle-btn"        id="female-btn" onclick="setGender('female')">נקבה</button>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="sec-title">מטרה</div>
+      <div class="toggle-group">
+        <button class="toggle-btn"        id="cut-btn"      onclick="setGoal('cut')">חיטוב</button>
+        <button class="toggle-btn active" id="maintain-btn" onclick="setGoal('maintain')">שמירה</button>
+        <button class="toggle-btn"        id="bulk-btn"     onclick="setGoal('bulk')">מסה</button>
+      </div>
+    </div>
+
+    <div id="input-error" class="field-error" style="display:none"></div>
+    <div id="bmi-warn-box" class="bmi-warn-inline" style="display:none"></div>
+    <div class="rmr-box" id="rmr-box">
+      <div><div class="rmr-label">BMR</div><div class="rmr-val" id="bmr-disp">—</div></div>
+      <div><div class="rmr-label">צריכה יומית מוערכת</div><div class="rmr-val" id="rmr-disp">—</div></div>
+      <div><div class="rmr-label">יעד קלורי</div><div class="rmr-val rmr-target" id="target-disp">—</div></div>
+    </div>
+    <div class="rmr-note" id="rmr-note" style="display:none">אומדן ראשוני. יתעדכן לפי זמן האימון שתבחרו בהמשך.</div>
+
+    <div class="nav-btns">
+      <button class="btn-primary" onclick="goToFromDetails()" data-m="המשך ←" data-f="המשיכי ←">המשך ←</button>
+    </div>
+  </div>
+
+  <!-- ══ מסך 2: העדפות תזונה ══ -->
+  <div class="screen" id="screen-1">
+    <h1 class="screen-title">העדפות תזונה</h1>
+    <div class="screen-sub" data-m="סמן מה רלוונטי אליך" data-f="סמני מה רלוונטי אליך">סמן מה רלוונטי אליך</div>
+
+    <div class="section">
+      <div class="sec-title">סגנון תזונה</div>
+      <div class="chip-group">
+        <div class="chip" data-val="kosher"       onclick="toggleDiet(this)">כשר</div>
+        <div class="chip" data-val="vegan"        onclick="toggleDiet(this)">טבעוני</div>
+        <div class="chip" data-val="vegetarian"   onclick="toggleDiet(this)">צמחוני</div>
+        <div class="chip" data-val="gluten_free"  onclick="toggleDiet(this)">ללא גלוטן</div>
+        <div class="chip" data-val="lactose_free" onclick="toggleDiet(this)">ללא לקטוז</div>
+        <div class="chip" data-val="supplements"  onclick="toggleDiet(this)">תוספי תזונה</div>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="sec-title">אלרגיות</div>
+      <div class="chip-group">
+        <div class="chip" data-val="nuts"     onclick="toggleAllergy(this)">אגוזים</div>
+        <div class="chip" data-val="peanuts"  onclick="toggleAllergy(this)">בוטנים</div>
+        <div class="chip" data-val="eggs"     onclick="toggleAllergy(this)">ביצים</div>
+        <div class="chip" data-val="fish"     onclick="toggleAllergy(this)">דגים</div>
+        <div class="chip" data-val="soy"      onclick="toggleAllergy(this)">סויה</div>
+        <div class="chip" data-val="sesame"   onclick="toggleAllergy(this)">שומשום/טחינה</div>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="sec-title">זמן אימון</div>
+      <div class="time-grid">
+        <div class="time-card" data-val="morning" onclick="setTime(this)">
+          <div class="tc-icon">🌅</div>
+          <div class="tc-label">בוקר</div>
+          <div class="tc-sub">06:30</div>
+        </div>
+        <div class="time-card" data-val="noon" onclick="setTime(this)">
+          <div class="tc-icon">☀️</div>
+          <div class="tc-label">צהריים</div>
+          <div class="tc-sub">15:00</div>
+        </div>
+        <div class="time-card" data-val="evening" onclick="setTime(this)">
+          <div class="tc-icon">🌙</div>
+          <div class="tc-label">ערב</div>
+          <div class="tc-sub">20:30</div>
+        </div>
+      </div>
+      <button class="btn-skip" id="notrain-btn" onclick="toggleNoTrain()"
+              style="width:100%;margin-top:8px">לא מתאמן כרגע</button>
+      <div class="info-note" id="time-note"></div>
+      <div id="train-warn" class="field-error" style="display:none;margin-top:10px"></div>
+    </div>
+
+    <!-- מסלול משני, אופציונלי, **לפני** כפתור הבנייה: מי שמגיע לכאן צריך לראות
+         את האפשרות לפני שהוא בונה, לא אחרי. ברירת המחדל נשארת לא לגעת. -->
+    <button class="food-picker-row" onclick="openFoodPicker('like')">
+      <span class="fpr-icon" aria-hidden="true">🍽️</span>
+      <span class="fpr-text">
+        <strong>בחירת מאכלים (לא חובה)</strong>
+        <small>מה שתסמנו ייכנס ראשון, ומה שתוציאו לא יופיע</small>
+      </span>
+      <span class="fpr-chev" aria-hidden="true">‹</span>
+    </button>
+
+    <div class="nav-btns">
+      <button class="btn-secondary" onclick="goTo(0)" data-m="← חזור" data-f="← חזרי">← חזור</button>
+      <button class="btn-primary"   onclick="buildFromPrefs()">בונים תפריט! ←</button>
+    </div>
+  </div>
+
+  <!-- ══ מסך 3: מאכלים מועדפים ══ -->
+  <!-- ⚠️ מסכי "מה אני אוהב" ו"מה אני לא אוכל" ירדו מהמסלול ב-31/08/2026.
+       הם היו שני מסכים מתוך חמישה שדרשו לעבור על 114 מאכלים לפני שרואים משהו,
+       ובתצפית על משתמשים אנשים לא הבינו מה מוצג להם. התוכן שלהם עבר לחלון
+       `#food-picker` בתחתית הקובץ, שנפתח לפי בחירה בלבד. -->
+
+  <!-- ══ מסך 3: תפריט ══ -->
+  <div class="screen" id="screen-2">
+    <div id="menu-output"></div>
+  </div>
+  </main>
+
+</div><!-- /app-wrapper -->
+
+<footer class="site-footer" style="text-align:center;padding:16px 12px 28px;font-size:12px">
+  <!-- אזכור גלוי אחד של השם העברי. גוגל שוקל טקסט בגוף העמוד יותר ממטא-תגיות,
+       שאפשר לכתוב בהן כל דבר. -->
+  <div class="brand-he" style="color:#5f6675;margin-bottom:6px">ShapEat (שייפיט)</div>
+  <!-- קישור פנימי לסדרת דפי ה-SEO. לא רק להעברת משקל: בלעדיו הדפים יתומים, וגוגל מגיע אליהם
+       רק מהסייטמאפ. מ-13/11/2026 קישור אחד לדף המרכז /menus/ (grilling: הסדרה גדלה, והאפליקציה
+       לא משתנה עם כל דף חדש). הדף המרכזי נבנה ע"י internal/seo/hub.mjs. -->
+  <div style="margin-bottom:6px"><a href="/menus/" style="color:#5f6675;text-decoration:none">תפריטים לדוגמה</a></div>
+  <a href="privacy.html" style="color:#5f6675;text-decoration:none">מדיניות פרטיות</a> ·
+  <a href="terms.html" style="color:#5f6675;text-decoration:none">תנאי שימוש</a> ·
+  <a href="accessibility.html" style="color:#5f6675;text-decoration:none">הצהרת נגישות</a>
+</footer>
+
+<script src="data.js?v=20261113b"></script>
+<script src="app.js?v=20261209"></script>
+<script src="ui.js?v=20261113b"></script>
+
+
+<!-- ══ בורר המאכלים — חלון אופציונלי, לא מסך ══
+     היה שני מסכים בזרימה ועכשיו הוא נפתח לפי בחירה: מהשורה במסך ההעדפות,
+     ומכפתור שקט בתפריט (כדי שאפשר יהיה לשנות גם אחרי שנבנה תפריט).
+     שתי הלשוניות כותבות לאותם שני Sets, ולכן ההחרגה מהתפריט ניתנת לביטול כאן. -->
+<div class="picker-overlay" id="food-picker" role="dialog" aria-modal="true" aria-labelledby="fp-title" hidden>
+  <div class="picker-box fp-box">
+    <button class="picker-close" onclick="closeFoodPicker()" aria-label="סגירת בחירת המאכלים" title="סגירה">✕</button>
+    <div class="picker-title" id="fp-title">המאכלים שלי</div>
+
+    <div class="fp-tabs" role="tablist">
+      <button class="fp-tab active" id="fp-tab-like"  role="tab" aria-selected="true"  onclick="foodPickerTab('like')">רוצה בתפריט</button>
+      <button class="fp-tab"        id="fp-tab-avoid" role="tab" aria-selected="false" onclick="foodPickerTab('avoid')">לא רוצה בתפריט</button>
+    </div>
+
+    <div id="fp-pane-like">
+      <div class="picker-sub">מה שתסמנו ייכנס ראשון לתפריט. גם כמה מאכלים מספיקים.</div>
+      <div class="cat-tabs" id="like-tabs"></div>
+      <div class="food-grid" id="like-grid"></div>
+      <div class="count-bar"><span>סומנו: <strong id="like-count">0</strong> מאכלים</span></div>
+    </div>
+
+    <div id="fp-pane-avoid" hidden>
+      <div class="picker-sub">מה שתסמנו כאן לא יופיע בתפריט. אפשר לבטל בכל רגע.</div>
+      <div class="cat-tabs" id="avoid-tabs"></div>
+      <div class="food-grid" id="avoid-grid"></div>
+      <div class="count-bar"><span>מוחרגים: <strong id="avoid-count">0</strong> מאכלים</span></div>
+    </div>
+
+    <button class="btn-primary" style="width:100%;margin-top:14px" onclick="closeFoodPicker()">סיימתי</button>
+  </div>
+</div>
+
+<!-- חלון ויתור -->
+<div class="disclaimer-overlay" id="disclaimer-overlay" role="dialog" aria-modal="true" aria-labelledby="disc-title">
+  <div class="disclaimer-box">
+    <div class="disclaimer-icon" aria-hidden="true">⚕️</div>
+    <h2 class="disclaimer-title" id="disc-title">לפני שמתחילים</h2>
+    <div class="disclaimer-body">
+      ShapEat מספק מידע כללי ותפריט לדוגמה למבוגרים בריאים בלבד, ואינו תחליף לייעוץ מקצועי של רופא, דיאטן או תזונאי.
+      <br><br>
+      יש לך מצב רפואי כלשהו, תרופות קבועות או היריון/הנקה? יש להתייעץ עם איש מקצוע לפני השימוש. כל שימוש על דעת המשתמש/ת ובאחריותו/ה הבלעדית.
+    </div>
+    <label class="disclaimer-check">
+      <input type="checkbox" id="disclaimer-ack" onchange="document.getElementById('disclaimer-ok').disabled = !this.checked">
+      <span>אני מאשר/ת שאני מבוגר/ת בריא/ה, ללא מצב רפואי או תרופות קבועות המחייבים מעקב תזונתי.</span>
+    </label>
+    <button class="btn-primary disclaimer-btn" id="disclaimer-ok" onclick="closeDisclaimer()" disabled>הבנתי, המשך ←</button>
+  </div>
+</div>
+
+<!-- Cloudflare Web Analytics (פרטי, ללא עוגיות) -->
+
+<!-- End Cloudflare Web Analytics -->
+</body>
+</html>
