@@ -35,16 +35,23 @@
   const WEIGHT_KEY = 'shapeat-weights';        // מקור התצוגה תמיד מקומי; הענן מתמזג פנימה (כמו מועדפים)
   const UW_KEY     = 'shapeat-uw-alerted';     // דגל "כבר הופנה באפיזודת תת-משקל הנוכחית"
   const meta  = parse(lsGet(META_KEY)) || {};
-  const dirty = { prefs: false, day: false, favs: false, weight: false };
+  const dirty = { prefs: false, day: false, favs: false, weight: false };  // weight נדלק בעלייה אם ה-outbox השמור לא ריק (למטה)
   let pushTimer = null;
   // outbox למועדפים: אילו fav_id ממתינים לעלייה/מחיקה. caveat מתועד: מחיקה offline
   // שלא הגיעה לשרת (הטאב נסגר לפני retry) תקום לתחייה מהענן ב-pull הבא — מקובל ל-v1.
   const pendingFavUpserts = new Set();
   const pendingFavDeletes = new Set();
-  const pendingWeightUpserts = new Set();      // תאריכי שקילות שממתינים לעלייה
-  const pendingWeightDeletes = new Set();
+  // שקילות: ה-outbox נשמר גם ב-localStorage. בזיכרון בלבד, שקילה שהוזנה offline והטאב
+  // נסגר לפני ההעלאה לא הגיעה לענן לעולם (pull ממזג רק מהענן פנימה). (סקירת קוד 17/12/2026)
+  const WEIGHT_OUTBOX_KEY = 'shapeat-weight-outbox';
+  const _wob = parse(lsGet(WEIGHT_OUTBOX_KEY)) || {};
+  const pendingWeightUpserts = new Set(Array.isArray(_wob.up) ? _wob.up : []);   // תאריכים שממתינים לעלייה
+  const pendingWeightDeletes = new Set(Array.isArray(_wob.del) ? _wob.del : []);
+  const saveWeightOutbox = () => lsSet(WEIGHT_OUTBOX_KEY,
+    JSON.stringify({ up: [...pendingWeightUpserts], del: [...pendingWeightDeletes] }));
 
   const saveMeta = () => lsSet(META_KEY, JSON.stringify(meta));
+  const FAV_CLOUD_KEEP = 30;                   // כמו FAV_CAP במכשיר (ui.js); הענן גוזם לאותו מספר
 
   // ══════════ אנליטיקס פנימי (events, אנונימי, insert-only) ══════════
   let evtCount = 0;                            // throttle בלקוח
@@ -55,7 +62,9 @@
   }
   // עותק מקומי (קובץ או שרת פיתוח) אינו משתמש: לפני 10/12/2026 כל תצוגה לפני העלאה נרשמה
   // במאגר החי, ונראתה כמו משתמש שחוזר.
-  const LOCAL_COPY = location.protocol === 'file:' || /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
+  // ⚠️ רשימה של המקומות המקומיים לא מספיקה: כתובת ברשת הביתית (192.168.x.x, בדיקה מהטלפון),
+  //    [::1] או *.localhost היו עוברים. ⇒ כל מה שאינו האתר החי נחשב עותק מקומי. (סקירת קוד 17/12/2026)
+  const LOCAL_COPY = location.protocol === 'file:' || !/^(www\.)?shapeat\.co\.il$/.test(location.hostname);
   function track(type, props) {
     if (LOCAL_COPY) return;
     if (evtCount++ > 30) return;               // תקרת אירועים לסשן
@@ -88,19 +97,38 @@
         if (error) return;                     // כשל רשת — הדגלים נשארים, ניסיון חוזר בפוקוס
         dirty.prefs = false;
       }
-      if (dirty.day) {
+      // ⚠️ מכאן כל שלב עצמאי: כשל בו משאיר את הדגל שלו דולק וממשיכים לשלב הבא.
+      //    לפני 17/12/2026 כל כשל עשה return, וכך מועדף שנדחה (תקרת השורות בענן)
+      //    עצר לצמיתות גם את העלאת השקילות. (סקירת קוד)
+      if (dirty.day) dayStage: {
         const payload = parse(lsGet(DAY_KEY));
         if (payload && payload.date) {
           const { error } = await sb.from('day_logs').upsert({
             trainee_id: uid, date: payload.date,
             payload, client_updated_at: meta.day || nowIso(),
           });
-          if (error) return;
+          if (error) break dayStage;
           await pushSummary(uid, payload);
         }
         dirty.day = false;
       }
-      if (dirty.favs) {
+      if (dirty.favs) favStage: {
+        // סדר מכוון: מחיקות וגיזום *לפני* השמירה. אחרי, הם לא היו רצים אצל מי שכבר
+        // בתקרת ה-100, כי שם השמירה עצמה נדחית. (סקירת קוד על התיקון, 17/12/2026)
+        if (pendingFavDeletes.size) {
+          const { error } = await sb.from('favorites')
+            .delete().eq('trainee_id', uid).in('fav_id', [...pendingFavDeletes]);
+          if (error) break favStage;
+          pendingFavDeletes.clear();
+        }
+        // הענן שומר עד 100 (טריגר 011), המכשיר 30. בלי גיזום, מה שנדחק מהמכשיר נשאר בענן,
+        // ואחרי ~100 שמירות כל upsert נדחה. ⇒ משאירים בענן רק את 30 החדשים.
+        try {
+          const { data: old } = await sb.from('favorites').select('fav_id')
+            .eq('trainee_id', uid).order('saved_at', { ascending: false }).range(FAV_CLOUD_KEEP, FAV_CLOUD_KEEP + 199);
+          if (Array.isArray(old) && old.length)
+            await sb.from('favorites').delete().eq('trainee_id', uid).in('fav_id', old.map(r => r.fav_id));
+        } catch (e) {}
         if (pendingFavUpserts.size) {
           const local = parse(lsGet(FAV_KEY)) || [];
           const rows = local.filter(f => pendingFavUpserts.has(f.fav_id)).map(f => ({
@@ -109,15 +137,9 @@
           }));
           if (rows.length) {
             const { error } = await sb.from('favorites').upsert(rows);
-            if (error) return;
+            if (error) break favStage;
           }
           pendingFavUpserts.clear();           // גם fav שנדחק מה-cap המקומי לא יעלה שוב
-        }
-        if (pendingFavDeletes.size) {
-          const { error } = await sb.from('favorites')
-            .delete().eq('trainee_id', uid).in('fav_id', [...pendingFavDeletes]);
-          if (error) return;
-          pendingFavDeletes.clear();
         }
         dirty.favs = false;
       }
@@ -131,13 +153,13 @@
             const { error } = await sb.from('weight_logs').upsert(rows);
             if (error) return;
           }
-          pendingWeightUpserts.clear();
+          pendingWeightUpserts.clear(); saveWeightOutbox();
         }
         if (pendingWeightDeletes.size) {
           const { error } = await sb.from('weight_logs')
             .delete().eq('trainee_id', uid).in('date', [...pendingWeightDeletes]);
           if (error) return;
-          pendingWeightDeletes.clear();
+          pendingWeightDeletes.clear(); saveWeightOutbox();
         }
         dirty.weight = false;
       }
@@ -148,7 +170,7 @@
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') { clearTimeout(pushTimer); push(); }
   });
-  window.addEventListener('focus', () => { if (dirty.prefs || dirty.day || dirty.favs) push(); });
+  window.addEventListener('focus', () => { if (dirty.prefs || dirty.day || dirty.favs || dirty.weight) push(); });
 
   // ══════════ Pull: פעם אחת בעלייה — LWW פר-מפתח, המקומי גובר אם חדש יותר ══════════
   async function pull() {
@@ -253,8 +275,12 @@
       openLogin('כדי לשמור תפריטים ולראות אותם שוב בהיסטוריה צריך חשבון. ההתחברות תשמור מיד את התפריט הזה.');
       return null;
     }
+    const before = (parse(lsGet(FAV_KEY)) || []).map(f => f.fav_id);
     const res = _saveFavorite.apply(this, arguments);
     if (res && res.fav) {
+      // מה שנדחק מהתקרה המקומית (30) נמחק גם מהענן, אחרת הוא מצטבר שם עד תקרת ה-100
+      const after = new Set((parse(lsGet(FAV_KEY)) || []).map(f => f.fav_id));
+      before.forEach(id => { if (!after.has(id)) { pendingFavUpserts.delete(id); pendingFavDeletes.add(id); } });
       if (res.created) track('menu_saved');    // רק יצירה, לא עדכון snapshot
       pendingFavUpserts.add(res.fav.fav_id);
       markDirty('favs');
@@ -659,6 +685,9 @@
       };
       lsSet(JOIN_KEY, JSON.stringify(payload));
       if (!session) { closeJoin(); openLogin('כדי להתחבר למאמן/ת צריך חשבון — כך ההתמדה נשמרת ומסונכרנת.'); return; }
+      // מחובר כבר ⇒ הכוונה מתממשת עכשיו, ואסור שתישאר. אחרת INITIAL_SESSION היה מחבר
+      // שוב בכל טעינה בחצי השעה הקרובה, גם אחרי ניתוק וגם לחשבון אחר. (סקירת קוד 17/12/2026)
+      lsSet(JOIN_KEY, '');
       go.disabled = true; status.textContent = 'מחבר…';
       const ok = await doJoin(payload);
       if (ok) closeJoin(); else { status.textContent = 'החיבור נכשל, נסו שוב'; go.disabled = false; }
@@ -693,8 +722,9 @@
       const { error: e0 } = await sb.from('profiles').upsert({ id: session.user.id });
       if (e0) return false;
 
-      await sb.from('coach_links').update({ status: 'revoked' })
+      const { error: eRev } = await sb.from('coach_links').update({ status: 'revoked' })
         .eq('trainee_id', session.user.id).eq('status', 'active');
+      if (eRev) return false;
 
       const { error } = await sb.from('coach_links').insert({
         trainee_id: session.user.id,
@@ -731,8 +761,10 @@
       // ⚠️ לא לצרף ל-coaches: ה-RLS שם מתיר לקרוא *רק את שורתך שלך*, ולכן
       // מתאמנת רגילה הייתה מקבלת null תמיד. coaches_public הוא ה-view שפתוח
       // לכולם (מאושרים בלבד, שדות מיתוג בלבד). שתי שאילתות במקום צירוף אחד.
+      // ⚠️ trainee_id חובה: מאמן רואה (RLS) גם את הקישורים של המתאמנים שלו, ובלי הסינון
+      //    מאמן עם מתאמן יחיד קיבל את הקישור של המתאמן כאילו היה שלו. (סקירת קוד 17/12/2026)
       const { data: link } = await sb.from('coach_links')
-        .select('coach_id').eq('status', 'active').maybeSingle();
+        .select('coach_id').eq('trainee_id', session.user.id).eq('status', 'active').maybeSingle();
       let c = null;
       if (link && link.coach_id) {
         const { data: pub } = await sb.from('coaches_public')
@@ -777,18 +809,33 @@
     } catch (e) {}
   }
 
+  // מחזיר true רק אם הניתוק נשמר בשרת. לפני 17/12/2026 השגיאה לא נבדקה, והמתאמן קיבל
+  // "נותקת" בזמן שהמאמן המשיך לראות את הנתונים. (סקירת קוד)
   async function revokeCoach() {
-    if (!session) return;
+    if (!session) return false;
     try {
-      await sb.from('coach_links').update({ status: 'revoked' })
+      const { error } = await sb.from('coach_links').update({ status: 'revoked' })
         .eq('trainee_id', session.user.id).eq('status', 'active');
+      if (error) { showToastSafe('הניתוק נכשל, נסו שוב'); return false; }
       track('consent_revoked');
       // מנקים גם את הסימון וגם את המטמון, אחרת syncCoachBrand יזהה "היה קישור
       // ואין" ויבצע רענון מיותר בטעינה הבאה
       try { lsSet('shapeat-coach', ''); lsSet(LINKED_KEY, '');
             localStorage.removeItem('shapeat-coach-brand'); } catch (e) {}
       showToastSafe('נותקת מהמאמן/ת');
-    } catch (e) {}
+      return true;
+    } catch (e) { showToastSafe('הניתוק נכשל, נסו שוב'); return false; }
+  }
+
+  // שם המאמן/ת של הקישור הפעיל שלי כמתאמן, דרך coaches_public. ⚠️ לא בצירוף ל-coaches:
+  // ה-RLS שם מתיר לקרוא רק את שורתך, ולכן אצל מתאמן הצירוף חזר תמיד null. (סקירת קוד 17/12/2026)
+  async function myCoachLink() {
+    const { data: link } = await sb.from('coach_links')
+      .select('coach_id').eq('trainee_id', session.user.id).eq('status', 'active').maybeSingle();
+    if (!link || !link.coach_id) return null;
+    const { data: pub } = await sb.from('coaches_public')
+      .select('display_name').eq('id', link.coach_id).maybeSingle();
+    return { name: (pub && pub.display_name) || 'המאמן/ת' };
   }
 
   // ══════════ מיזוג ראשוני בהתחברות: pull (ענן חדש גובר) ← push (מקומי קיים עולה) ══════════
@@ -805,6 +852,7 @@
       favs.forEach(f => pendingFavUpserts.add(f.fav_id));
       dirty.favs = true;
     }
+    if (pendingWeightUpserts.size || pendingWeightDeletes.size) dirty.weight = true;   // outbox שמור מלפני התנתקות
     push();
   }
 
@@ -906,13 +954,13 @@
     statusRow.style.display = 'none';
     (async () => {
       try {
-        const [{ data: lnk }, { data: cch }] = await Promise.all([
-          sb.from('coach_links').select('coaches(display_name)').eq('status', 'active').maybeSingle(),
+        const [lnk, { data: cch }] = await Promise.all([
+          myCoachLink(),
           sb.from('coaches').select('display_name').maybeSingle(),
         ]);
-        if (lnk && lnk.coaches) {
+        if (lnk) {
           const s = document.createElement('span');
-          s.textContent = 'מחובר/ת ל' + lnk.coaches.display_name;
+          s.textContent = 'מחובר/ת ל' + lnk.name;
           statusRow.appendChild(s);
         }
         if (cch) {
@@ -1112,6 +1160,9 @@
     logout.className = 'account-logout';
     logout.textContent = 'התנתקות';
     logout.onclick = async () => {
+      // ⚠️ כאן ולא ב-SIGNED_OUT: Supabase יורה SIGNED_OUT גם לבד (טוקן שפג), ואז כוונת
+      //    חיבור באמצע התחברות הייתה נמחקת בלי שהמשתמש בחר להתנתק. (סקירת קוד 17/12/2026)
+      lsSet(JOIN_KEY, '');
       try { await sb.auth.signOut(); } catch (e) {}
       closeAccountModal();
       showToastSafe('התנתקת ✓ הנתונים במכשיר נשארו');
@@ -1120,11 +1171,9 @@
     del.className = 'account-delete';
     del.textContent = 'מחיקת חשבון';
     del.onclick = async () => {
-      if (!confirm('למחוק את החשבון לצמיתות?\nכל הימים והתפריטים השמורים בענן יימחקו ולא ניתן יהיה לשחזר אותם.\nהנתונים השמורים במכשיר הזה יישארו.')) return;
+      if (!confirm('למחוק את החשבון לצמיתות?\nכל הימים והתפריטים השמורים בענן יימחקו ולא ניתן יהיה לשחזר אותם.\nהנתונים השמורים במכשיר הזה יישארו, עד שחשבון אחר יתחבר בו.')) return;
       try {
-        await sb.rpc('delete_my_account');
-        await sb.auth.signOut();
-        try { localStorage.removeItem(META_KEY); localStorage.removeItem('shapeat-signup-sent'); } catch (e) {}
+        await deleteAccountNow();
         location.reload();
       } catch (e) { showToastSafe('המחיקה נכשלה — נסה שוב'); }
     };
@@ -1135,16 +1184,14 @@
     settingsWrap.append(setBack, setTitle, email, unlink, logout, del);
     (async () => {
       try {
-        const { data } = await sb.from('coach_links')
-          .select('id, coaches(display_name)').eq('status', 'active').maybeSingle();
-        if (!data) return;
-        const nm = (data.coaches && data.coaches.display_name) || 'המאמן/ת';
+        const lnk = await myCoachLink();
+        if (!lnk) return;
+        const nm = lnk.name;
         unlink.textContent = 'ניתוק מ' + nm;
         unlink.style.display = '';
         unlink.onclick = async () => {
           if (!confirm('לנתק מ' + nm + '?\nהם יפסיקו לראות את ההתמדה שלך מיד. התפריטים והנתונים שלך לא מושפעים.')) return;
-          await revokeCoach();
-          unlink.style.display = 'none';
+          if (await revokeCoach()) unlink.style.display = 'none';
         };
       } catch (e) {}
     })();
@@ -1259,7 +1306,7 @@
     const arr = readWeights().filter(w => w.date !== dateStr);
     arr.push({ date: dateStr, kg, saved_at: nowIso() });
     writeWeights(arr);
-    if (session) { pendingWeightDeletes.delete(dateStr); pendingWeightUpserts.add(dateStr); markDirty('weight'); }
+    if (session) { pendingWeightDeletes.delete(dateStr); pendingWeightUpserts.add(dateStr); saveWeightOutbox(); markDirty('weight'); }
     underweightReferral(dateStr, kg);
     injectWeightSlot();
     refreshOpenProgress();
@@ -1267,7 +1314,7 @@
   }
   function deleteWeight(dateStr) {
     writeWeights(readWeights().filter(w => w.date !== dateStr));
-    if (session) { pendingWeightUpserts.delete(dateStr); pendingWeightDeletes.add(dateStr); markDirty('weight'); }
+    if (session) { pendingWeightUpserts.delete(dateStr); pendingWeightDeletes.add(dateStr); saveWeightOutbox(); markDirty('weight'); }
     injectWeightSlot();
     refreshOpenProgress();
   }
@@ -1433,6 +1480,24 @@
   // חשיפה פנימית (namespace תת-קו) — לרינדור מהמודל ולבדיקות/אינטגרציה עתידית
   window._shapeatWeight = { renderProgress, injectWeightSlot, logWeight, deleteWeight, readWeights, bmiOf };
 
+  // מחיקת חשבון. שני תיקונים מסקירת הקוד של 17/12/2026:
+  //  • supabase-js מחזיר כשל RPC כ-{error} ולא זורק. בלי הבדיקה המשתמש קיבל "נמחק" והחשבון נשאר.
+  //  • META_KEY נמחק בעבר כולו, וזה מחק גם את meta.uid. הנתונים במכשיר נשארים (בכוונה),
+  //    ולכן החשבון הבא שהתחבר נחשב "ראשון" וקיבל לחשבון שלו את הנתונים של מי שמחק.
+  //    ⇒ משאירים סימון uid של החשבון שנמחק; חשבון אחר שיתחבר יתחיל ממכשיר נקי.
+  async function deleteAccountNow() {
+    const uid = session && session.user && session.user.id;
+    const { error } = await sb.rpc('delete_my_account');
+    if (error) throw error;
+    lsSet(JOIN_KEY, '');
+    try { await sb.auth.signOut(); } catch (e) {}
+    try {
+      localStorage.removeItem(META_KEY); localStorage.removeItem('shapeat-signup-sent');
+      localStorage.removeItem(WEIGHT_OUTBOX_KEY);
+      if (uid) lsSet(META_KEY, JSON.stringify({ uid }));
+    } catch (e) {}
+  }
+
   // ══════════ init ══════════
   sb.auth.onAuthStateChange((evt, sess) => {
     session = sess;
@@ -1444,7 +1509,12 @@
     if (sess && sess.user) {
       if (meta.uid && meta.uid !== sess.user.id) {
         clearTimeout(pushTimer);
-        [STATE_KEY, DAY_KEY, FAV_KEY, WEIGHT_KEY, UW_KEY, FAV_INTENT_KEY, META_KEY,
+        // ⚠️ ה-outbox בזיכרון שייך לקודם. visibilitychange→hidden יורה בזמן ה-reload וקורא
+        //    ל-push(), והמחיקות הממתינות של הקודם היו רצות על החשבון החדש. (סקירת קוד 17/12/2026)
+        session = null;
+        Object.keys(dirty).forEach(k => { dirty[k] = false; });
+        [pendingFavUpserts, pendingFavDeletes, pendingWeightUpserts, pendingWeightDeletes].forEach(x => x.clear());
+        [STATE_KEY, DAY_KEY, FAV_KEY, WEIGHT_KEY, UW_KEY, FAV_INTENT_KEY, META_KEY, WEIGHT_OUTBOX_KEY,
          'shapeat-coach', 'shapeat-coach-brand'].forEach(k => { try { localStorage.removeItem(k); } catch (e) {} });
         lsSet(META_KEY, JSON.stringify({ uid: sess.user.id }));
         location.reload();   // S ו-DAY שבזיכרון הם של הקודם; טעינה מחדש ⇒ INITIAL_SESSION ⇒ pull
@@ -1469,7 +1539,8 @@
     }
     if (evt === 'SIGNED_OUT') closeAccountModal();
     if (evt === 'INITIAL_SESSION' && sess) {
-      pull();
+      if (pendingWeightUpserts.size || pendingWeightDeletes.size) { dirty.weight = true; }
+      pull().then(() => { if (dirty.weight) push(); });
       // כוונת-חיבור למאמנת ששרדה טעינה מחדש של החלפת חשבון (למעלה) — אותו חלון זמן
       const ji2 = parse(lsGet(JOIN_KEY));
       if (ji2 && ji2.invite && Date.now() - ji2.ts < JOIN_MS) { lsSet(JOIN_KEY, ''); doJoin(ji2); }
@@ -1481,12 +1552,8 @@
   window.shapeatAccount = {
     login:  openLogin,
     openAccount: openAccountModal,
-    logout: () => sb.auth.signOut(),
-    deleteAccount: async () => {
-      await sb.rpc('delete_my_account');
-      await sb.auth.signOut();
-      try { localStorage.removeItem(META_KEY); localStorage.removeItem('shapeat-signup-sent'); } catch (e) {}
-    },
+    logout: () => { lsSet(JOIN_KEY, ''); return sb.auth.signOut(); },
+    deleteAccount: () => deleteAccountNow(),
     isConnected: () => !!session,
     join: openJoin,
     revokeCoach,
