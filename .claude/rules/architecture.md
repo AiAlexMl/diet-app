@@ -40,7 +40,7 @@ breaks that silently.**
 - **Runtime flags**:
   - `bmiWarning` (string | null) — set by `buildMenu()` when cut+BMI<20 or bulk+BMI≥30
   - `carbWarning` (string | null) — set by `calcMacro()` when target was raised to meet macro floor
-  - `menuWarning` (string | null) — set by `reconcile()` when calories can't meet the target even after shrinking protein to the 1.6 g/kg floor (fatty/plant-only protein on a low target)
+  - `menuWarning` (string | null) — set by `reconcile()` when calories can't meet the target even after shrinking protein to its floor (fatty/plant-only protein on a low target); when nothing was liked, `buildMenuOnce()` replaces it with a version that states the numbers
 
 The meal **count is dynamic**: `mealPlan(key, target)` adds 1–3 snacks for high (bulk) targets, so a day can have 4–7 meals.
 

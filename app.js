@@ -253,7 +253,9 @@ function pick(pool, used, calT, protT, maxG) {
 }
 
 function use(used, item) {
-  if (item) used.set(item.f.id, (used.get(item.f.id) || 0) + item.g);
+  if (!item) return;
+  used.set(item.f.id, (used.get(item.f.id) || 0) + item.g);
+  used.set('n' + item.f.id, (used.get('n' + item.f.id) || 0) + 1);   // בכמה ארוחות (pickDense: פעמיים לכל היותר)
 }
 
 // ══════════════════════════════════════════
@@ -519,6 +521,24 @@ const kosherOk = (f, mealTags) => !S.diet.has('kosher') ||
   !((f.tags.includes('dairy') && mealTags.has('meat')) ||
     (f.tags.includes('meat')  && mealTags.has('dairy')));
 
+// ── חלבון צפוי מהצומח (25/12/2026) ──
+// קטניות נותנות 22-31% מהקלוריות מחלבון, טופו 48% וסייטן 74%. בחיטוב מהצומח, מנה עיקרית של שעועית
+// הביאה את החלבון יחד עם הרבה קלוריות: 248 מתוך 2,560 תפריטי חיטוב חרגו מעל 10%, ו-52 הגיעו לקלוריות
+// של שמירה. ⇒ buildMenu בונה שוב, *רק כשיש חריגה*, עם denseLevel: 1 = טופו/סייטן לפני קטנייה,
+// 2 = מותר אותו מקור גם בארוחה שנייה, 3 = מוצא אחרון: רצפת חלבון 1.2 ג/ק"ג (מתאמן 1.4) במקום 1.6. מי שסימן קטנייה כאהובה מקבל אותה (העדפות מנצחות).
+let denseLevel = 0;
+const isDensePlant = f => f.tags.includes('legume') && !f.dip && f.p * 4 / f.cal >= 0.45;
+
+function pickDense(pool, used, calT, protT, maxG) {
+  const dense = pool.filter(f => isDensePlant(f) && allowed(f));
+  if (!dense.length || pool.some(f => S.liked.has(f.id) && allowed(f) && !used.has(f.id))) return null;
+  const fresh = pick(dense, used, calT, protT, maxG);
+  if (fresh || denseLevel < 2) return fresh;
+  const again = dense.filter(f => used.get('n' + f.id) === 1);   // פעמיים ביום לכל היותר
+  const usedElse = new Map([...used].filter(([id]) => !again.some(f => f.id === id)));
+  return again.length ? pick(again, usedElse, calT, protT, maxG) : null;
+}
+
 function buildFromTemplate(tpl, cal, used, ctx) {
   const items = [];
   const protShare = S.proteinG * cal / S.target;
@@ -566,7 +586,8 @@ function buildFromTemplate(tpl, cal, used, ctx) {
       let pool = ALL.filter(f => s.match(f, used) && kosherOk(f, mealTags) && !(ctx && ctx.noDairy && isDairyKosher(f)));
       // פיתה בעדיפות נמוכה ורק במשבצת שמסומנת pitaOk (חביתה); אחרת לחם/פריכיות
       if (pool.some(f => f.pita) && (!s.pitaOk || Math.random() >= 0.3)) pool = pool.filter(f => !f.pita);
-      item = pick(pool, used, cal * (s.calPct || .3), s.protPct ? protShare * s.protPct : 0, s.max || 250);
+      if (denseLevel && s.protPct) item = pickDense(pool, used, cal * (s.calPct || .3), protShare * s.protPct, s.max || 250);
+      if (!item) item = pick(pool, used, cal * (s.calPct || .3), s.protPct ? protShare * s.protPct : 0, s.max || 250);
     }
     if (!item) continue;
     // מנת חלבון מרכזית (בשר/דג בארוחה חמה, protPct) — רצפת מנה ריאליסטית כדי שלא תצא זעירה (30g)
@@ -1115,7 +1136,9 @@ function reconcile(meals, used, ctx) {
     const protCal = prot.reduce((s, it) => s + it.cal, 0);
     const shrinkP = prot.reduce((s, it) => s + it.p, 0);
     if (prot.length && protCal > 0) {
-      const protFloor = protCutFloor();   // 1.6 ג/ק"ג
+      // 1.6 ג/ק"ג; במוצא האחרון (denseLevel 3) מוותרים על קצת חלבון כדי לא לבטל את החיטוב
+      const protFloor = denseLevel < 3 ? protCutFloor()
+        : Math.min(S.proteinG, Math.round((S.protRefW || S.weight) * (S.noTrain ? 1.2 : 1.4)));
       const dP = meals.reduce((s, m) => s + m.totP, 0);
       const maxRemoveP = Math.max(0, dP - protFloor);
       const floorFactor = shrinkP > 0 ? Math.max(0, 1 - maxRemoveP / shrinkP) : 1;
@@ -1125,7 +1148,9 @@ function reconcile(meals, used, ctx) {
       dCalF = meals.reduce((s, m) => s + m.totCal, 0);
     }
     if (dCalF > S.target * (1 + CAL_TOL))
-      S.menuWarning = 'עם ההעדפות והיעד הנוכחיים קשה לעמוד בדיוק ביעד הקלורי, כי חלק מהמאכלים שסומנו עשירים בשומן או דלים בחלבון. ניסינו לאזן; כדי לדייק כדאי להסיר חלק מהמאכלים השמנים המועדפים או להתאים מעט את יעד הקלוריות.';
+      // בלי מאכלים מסומנים אסור להאשים את "המאכלים שסומנו" (QA 25/12/2026; buildMenu מוסיף מספרים)
+      S.menuWarning = !S.liked.size ? 'התפריט יוצא מעל היעד הקלורי. קשה להגיע למספיק חלבון במעט קלוריות.' :
+        'עם ההעדפות והיעד הנוכחיים קשה לעמוד בדיוק ביעד הקלורי, כי חלק מהמאכלים שסומנו עשירים בשומן או דלים בחלבון. ניסינו לאזן; כדי לדייק כדאי להסיר חלק מהמאכלים השמנים המועדפים או להתאים מעט את יעד הקלוריות.';
   }
 
   // צמצום שומן חורג ממאכלים אהובים שמנים (שלב 2 לא נוגע באהובים — כאן מקטינים *כמות* בלבד, בלי
@@ -1433,7 +1458,36 @@ function addedSnackTime(meals, eaten) {
   return taken.has(q) ? '' : minsToTime(q);
 }
 
+// בונה את היום; בחיטוב שיוצא יותר מ-5% מעל היעד מנסה שוב עם חלבון צפוי מהצומח, ולוקח את הקרוב ביותר ליעד
 function buildMenu() {
+  const attempt = () => {
+    const meals = buildMenuOnce();
+    const over = meals.reduce((s, m) => s + (m.removed ? 0 : m.totCal), 0) / Math.max(S.target, 1) - 1;
+    return { meals, over, menuWarning: S.menuWarning, kosherSep: S.kosherSep };
+  };
+  let best;
+  try {
+    denseLevel = 0;
+    best = attempt();
+    // רק לצמחוני/טבעוני: לאוכלי בשר אין כאן מקור צפוי חדש, והצעד השלישי היה מוריד להם חלבון סתם
+    while (S.goal === 'cut' && (S.diet.has('vegan') || S.diet.has('vegetarian')) && best.over > 0.05 && denseLevel < 3) {
+      denseLevel++;
+      const next = attempt();
+      // תפריט עם פחות חלבון נבחר רק אם הוא קרוב ליעד באופן מורגש (2 נק' אחוז), לא על עשירית אחוז
+      if (Math.abs(next.over) < Math.abs(best.over) - (denseLevel > 2 ? 0.02 : 0)) best = next;
+    }
+  } finally { denseLevel = 0; }
+  S.menuWarning = best.menuWarning; S.kosherSep = best.kosherSep;
+  return best.meals;
+}
+
+// מקור חלבון מהצומח שחוזר ביותר מארוחה אחת (רק denseLevel 2 ומעלה מייצר את זה) — להערה שליד הסיכום
+function repeatedPlant(meals) {
+  const live = meals.filter(m => !m.removed);
+  return ALL.find(f => isDensePlant(f) && live.filter(m => m.items.some(it => it.f && it.f.id === f.id)).length > 1) || null;
+}
+
+function buildMenuOnce() {
   calcMacro();
   S.bmiWarning = bmiWarnText();
   S.trainWarning = trainWarnText();
@@ -1563,6 +1617,14 @@ function buildMenu() {
   // שקיפות: נשארנו רחוקים מהיעד (>8%) גם אחרי כל המנופים — אומרים זאת ביושר (לא מסתירים סטייה)
   const finCal = meals.reduce((s, m) => s + (m.removed ? 0 : m.totCal), 0);
   const finDev = (finCal - S.target) / Math.max(S.target, 1);
+  // חריגה מעלה כשלא סומן אף מאכל: הסיבה היא סגנון התזונה והיעד הנמוך, לא ההעדפות (QA 25/12/2026)
+  if (!S.liked.size && (S.menuWarning || finDev > 0.08)) {
+    const restricted = S.diet.size || S.allergy.size;
+    S.menuWarning = finDev > CAL_TOL
+      ? `התפריט יוצא כ-${Math.round(finCal).toLocaleString('en-US')} קק"ל, מעל היעד של ${Math.round(S.target).toLocaleString('en-US')}. ` +
+        `${restricted ? 'עם ההגבלות שנבחרו קשה' : 'קשה'} להגיע למספיק חלבון במעט קלוריות.`
+      : null;
+  }
   if (!S.menuWarning && Math.abs(finDev) > 0.08)
     S.menuWarning = finDev < 0
       ? `עם ההעדפות וההגבלות שנבחרו הצלחנו להגיע עד כ-${Math.round(Math.abs(finDev) * 100)}% מתחת ליעד הקלורי. התפריט מאוזן — פשוט קשה למלא את היעד עם המבחר הנוכחי; סימון עוד מאכלים (במיוחד פחמימות) יעזור לדייק.`

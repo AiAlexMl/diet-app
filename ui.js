@@ -109,6 +109,7 @@ function serializeDay(day) {
     warn: day.warn, warnAction: day.warnAction || null,
     tips: day.tips || null, gLabel: day.gLabel, tLabel: day.tLabel, morningTip: day.morningTip,
     meals: serializeMeals(day.meals),
+    repeatId: day.repeatId || null,
     base: day.base || null,   // תפריט הבסיס כפי שנבנה (כבר בצורה שטוחה) — ראו loadDay
     baseWarn: day.baseWarn || null,
   };
@@ -141,7 +142,7 @@ function deserializeDay(d) {
     warn: d.warn || {}, warnAction: d.warnAction || null,
     tips: d.tips || null, gLabel: d.gLabel, tLabel: d.tLabel, morningTip: d.morningTip,
     meals: deserializeMeals(d.meals),
-    base: d.base || null, baseWarn: d.baseWarn || null,
+    base: d.base || null, baseWarn: d.baseWarn || null, repeatId: d.repeatId || null,
   };
 }
 
@@ -1368,6 +1369,7 @@ function renderMenu() {
   };
   DAY.base = serializeMeals(meals);      // תפריט הבסיס — לכאן חוזרים ביום חדש (loadDay)
   DAY.baseWarn = S.menuWarning || null;
+  DAY.repeatId = S.goal === 'cut' ? (repeatedPlant(meals) || {}).id || null : null;
   saveDay();
   renderDay();
 }
@@ -1638,6 +1640,14 @@ function dayHtml(day, opts) {
       פעילות אנאירובית מומלצת לשמירת מסת שריר. אירובי יכול לזרז את התהליך אך אינו חובה.
     </div>
   </div>`;
+
+  // טופו/סייטן פעמיים ביום: בלי הסבר זה נראה כמו תקלה (נוסח באישור אלכס, 25/12/2026).
+  // רק אם המנוע בחר בזה בבנייה, ורק כל עוד זה עדיין נכון אחרי עריכות.
+  const onTarget = Math.abs(dCal / Math.max(day.target, 1) - 1) <= 0.08;   // "נשאר ביעד" חייב להיות נכון גם אחרי עריכה
+  const rep = day.repeatId && onTarget && repeatedPlant(meals);
+  if (rep && rep.id === day.repeatId && !day.warn.menu) {
+    html += `<div class="tips-box" style="margin-top:12px">${esc(rep.name)} מופיע היום פעמיים, כי הוא נותן הרבה חלבון במעט קלוריות. כך התפריט נשאר ביעד.</div>`;
+  }
 
   // טיפים קלילים (B12 לטבעוני, מים לכולם)
   if (day.tips && day.tips.length) {
@@ -2246,11 +2256,17 @@ function removeAltItem(i) {
   renderAltCart();
 }
 
+// כמות מוקלדת מחוץ לטווח נעצרת עם הודעה: -300 גרם נכנס לתפריט כ- -471 קק"ל (QA 25/12/2026)
+const MAX_GRAMS = 2000;
+const GRAMS_MSG = 'הכמות צריכה להיות בין 1 ל-2000 גרם';
+
 function altFood(id) {
   const f = FOOD_BY_ID[id];
   if (!f) return;
   const gIn = document.getElementById('alt-grams');
-  const g = (gIn && parseInt(gIn.value)) || f.unitG || 100;
+  const raw = gIn && !TREATS.includes(f) ? parseFloat(gIn.value) : NaN;   // ריק = מנה רגילה; השדה שייך רק ללשונית המאכלים
+  if (raw <= 0 || raw > MAX_GRAMS) { alert(GRAMS_MSG); return; }
+  const g = raw || f.unitG || 100;
   altCart.push(mkItem(f, g));
   renderAltCart();
 }
@@ -2365,6 +2381,8 @@ function aiAdd(id) {
   const gIn = document.getElementById('ai-grams');
   const rawU = uIn ? parseFloat(uIn.value) : NaN;
   const rawG = gIn ? parseFloat(gIn.value) : NaN;
+  if (f.unitG && rawU <= 0) { aiFeedback('הכמות צריכה להיות לפחות 1', true); return; }
+  if (rawG <= 0 || rawG > MAX_GRAMS) { aiFeedback(GRAMS_MSG, true); return; }
   const wantUnits = (f.unitG && rawU > 0) ? Math.max(1, Math.round(rawU)) : null;
   const g = wantUnits ? wantUnits * f.unitG
           : rawG > 0  ? rawG
@@ -2417,6 +2435,7 @@ function altManual() {
   const name = (nameEl.value || '').trim() || 'ארוחה מחוץ לתפריט';
   const cal = parseFloat(calEl.value);
   if (isNaN(cal) || cal < 0) { alert('יש להזין הערכת קלוריות'); return; }
+  if (cal > 5000) { alert('נראה גבוה מדי, בדקו את המספר'); return; }
   altCart.push(manualItem(name, cal));
   nameEl.value = ''; calEl.value = '';
   renderAltCart();
