@@ -109,7 +109,7 @@ function serializeDay(day) {
     warn: day.warn, warnAction: day.warnAction || null,
     tips: day.tips || null, gLabel: day.gLabel, tLabel: day.tLabel, morningTip: day.morningTip,
     meals: serializeMeals(day.meals),
-    repeatId: day.repeatId || null,
+    repeatId: day.repeatId || null, repeatMid: day.repeatMid || null,
     base: day.base || null,   // תפריט הבסיס כפי שנבנה (כבר בצורה שטוחה) — ראו loadDay
     baseWarn: day.baseWarn || null,
   };
@@ -143,6 +143,7 @@ function deserializeDay(d) {
     tips: d.tips || null, gLabel: d.gLabel, tLabel: d.tLabel, morningTip: d.morningTip,
     meals: deserializeMeals(d.meals),
     base: d.base || null, baseWarn: d.baseWarn || null, repeatId: d.repeatId || null,
+    repeatMid: d.repeatMid || null,
   };
 }
 
@@ -207,6 +208,7 @@ function loadDay() {
       if (!day.base) day.base = serializeMeals(day.meals);
       day.eaten = day.meals.map(() => false);
       day.note = null;
+      day.repeatMid = null;
       // אזהרות אמצע-היום של אתמול לא נגררות; חוזרת האזהרה שהייתה לתפריט הבסיס עצמו
       day.warn = { ...(day.warn || {}), menu: day.baseWarn || null };
       day.warnAction = null;
@@ -630,7 +632,7 @@ function rebalanceToTarget() {
   if (!DAY) return;
   const openIdx = DAY.meals.some((m, i) => !m.removed && !DAY.eaten[i] && !m.edited && m.type !== 'treat');
   if (openIdx) {
-    const res = rebalanceDay(DAY.meals, DAY.eaten);
+    const res = markRepeat(rebalanceDay(DAY.meals, DAY.eaten));
     DAY.note = res.note || 'איזנו את שאר היום סביב מה שכן תאכל ✓';
     DAY.noteAction = null;
     checkDayLevel();
@@ -790,8 +792,8 @@ function balanceAfterRemoval(mi) {
   const devBefore = devOf();
 
   const res = (meal && meal.removed)
-    ? rebalanceDay(DAY.meals, DAY.eaten)
-    : rebuildRest(DAY.meals, DAY.eaten, mi, meal.items, { markEaten: false });
+    ? markRepeat(rebalanceDay(DAY.meals, DAY.eaten))
+    : markRepeat(rebuildRest(DAY.meals, DAY.eaten, mi, meal.items, { markEaten: false }));
 
   if (devOf() > devBefore + 0.005) {          // הורע — מחזירים את היום כפי שהיה
     DAY = deserializeDay(JSON.parse(snapshot));
@@ -1394,6 +1396,13 @@ function renderBuildBlock(msg) {
 // בונה את ה-HTML של יום — משותף למסך התפריט החי ולתצוגת קריאה-בלבד (היסטוריה/מועדפים).
 // opts.readOnly: בלי כרום אינטראקטיבי (התקדמות/פינוקים/עריכה/כפתורים) ובלי id-ים של כרטיסים,
 // כדי שהעדכונים-במקום (toggleEaten) לא יפגעו בעותק שבמודאל. opts.title: כותרת חלופית.
+// איזון באמצע היום שחזר בכוונה על טופו/סייטן — נשמר בנפרד מ-repeatId, ששייך לתפריט הבסיס
+function markRepeat(res) {
+  const cur = repeatedPlant(DAY.meals);   // החזרה הקודמת נשארת רק אם היא עדיין בתפריט
+  DAY.repeatMid = res.repeatId || (cur && cur.id === DAY.repeatMid ? cur.id : null);
+  return res;
+}
+
 function dayHtml(day, opts) {
   const ro    = !!(opts && opts.readOnly);
   const meals = day.meals;
@@ -1548,7 +1557,7 @@ function dayHtml(day, opts) {
         // שנכשלת בכל רינדור ומלכלכת את הקונסולה.
         const imgSrc = it.f.img || (it.f.id >= 0 ? `images/${it.f.id}.jpg` : null);
         const thumb = imgSrc
-          ? `<span class="food-thumb"><img src="${esc(imgSrc)}" alt="${esc(it.f.name)}" loading="lazy" onerror="this.parentElement.style.display='none'"></span>`
+          ? `<span class="food-thumb"><img src="${esc(imgSrc)}" alt="${esc(it.f.name)}" loading="lazy" onerror="if(this.parentElement)this.parentElement.style.display='none'"></span>`
           : '';
         // "אל תציע יותר" — לצד ה-✕, ובאותו מצב עריכה. ✕ מסיר מהיום, זה מסיר לתמיד.
         // רק לפריטים מהמאגר (פריט ידני הוא id שלילי ואין לו מה להחריג).
@@ -1644,8 +1653,8 @@ function dayHtml(day, opts) {
   // טופו/סייטן פעמיים ביום: בלי הסבר זה נראה כמו תקלה (נוסח באישור אלכס, 25/12/2026).
   // רק אם המנוע בחר בזה בבנייה, ורק כל עוד זה עדיין נכון אחרי עריכות.
   const onTarget = Math.abs(dCal / Math.max(day.target, 1) - 1) <= 0.08;   // "נשאר ביעד" חייב להיות נכון גם אחרי עריכה
-  const rep = day.repeatId && onTarget && repeatedPlant(meals);
-  if (rep && rep.id === day.repeatId && !day.warn.menu) {
+  const rep = (day.repeatId || day.repeatMid) && onTarget && repeatedPlant(meals);
+  if (rep && [day.repeatId, day.repeatMid].includes(rep.id) && !day.warn.menu) {
     html += `<div class="tips-box" style="margin-top:12px">${esc(rep.name)} מופיע היום פעמיים, כי הוא נותן הרבה חלבון במעט קלוריות. כך התפריט נשאר ביעד.</div>`;
   }
 
@@ -1994,7 +2003,7 @@ function chooseMealTreat(id, tf) {
     m.items = mtIds.map(tid => mkItem(FOOD_BY_ID[tid], FOOD_BY_ID[tid].unitG));
     m.trimmed = false; m.trimOut = null;
     recalcMeal(m);
-    const res = rebalanceDay(DAY.meals, DAY.eaten);
+    const res = markRepeat(rebalanceDay(DAY.meals, DAY.eaten));
     DAY.note = treatNote(res, mealTreatNote(m));
     DAY.warn.menu = res.partialWarn || null;
     saveDay();
@@ -2026,7 +2035,7 @@ function removeMealTreat() {
   delete m.origType;
   m.items = [];
   recalcMeal(m);
-  const res = rebalanceDay(DAY.meals, DAY.eaten);
+  const res = markRepeat(rebalanceDay(DAY.meals, DAY.eaten));
   DAY.note = treatNote(res, 'הפינוק הוסר והארוחה חזרה ✓');
   DAY.warn.menu = res.partialWarn || null;
   saveDay();
@@ -2081,7 +2090,7 @@ function chooseTreat(idOrItem, opts) {
       DAY.meals.push(tm);
       DAY.eaten.push(false);
     }
-    const res = rebalanceDay(DAY.meals, DAY.eaten);
+    const res = markRepeat(rebalanceDay(DAY.meals, DAY.eaten));
     DAY.note = treatNote(res, it.cal === 0
       ? 'הפינוק נוסף, בלי קלוריות ובלי השפעה על היום ✓'
       : 'הפינוק נוסף והמשך היום עודכן סביבו ✓. השינוי תקף להיום בלבד.');
@@ -2119,7 +2128,7 @@ function removeTreat() {
     }
     S.treats = [];
     S.treatFor = null;
-    const res = rebalanceDay(DAY.meals, DAY.eaten);
+    const res = markRepeat(rebalanceDay(DAY.meals, DAY.eaten));
     DAY.note = treatNote(res, 'הפינוקים הוסרו וההמשך עודכן ✓');
     DAY.warn.menu = res.partialWarn || null;
     saveDay();
@@ -2149,7 +2158,7 @@ function removeTreatItem(idx) {
   if (S.treats) S.treats.splice(idx, 1);
   if (!meal.items.length) meal.removed = true;
   recalcMeal(meal);
-  const res = rebalanceDay(DAY.meals, DAY.eaten);
+  const res = markRepeat(rebalanceDay(DAY.meals, DAY.eaten));
   DAY.note = treatNote(res, 'הפינוק הוסר וההמשך עודכן ✓');
   DAY.warn.menu = res.partialWarn || null;
   saveDay();
@@ -2446,7 +2455,7 @@ function applyAltCart() {
   const mi = altIdx;
   const items = altCart.slice();
   closeAltPicker();
-  const res = rebuildRest(DAY.meals, DAY.eaten, mi, items);
+  const res = markRepeat(rebuildRest(DAY.meals, DAY.eaten, mi, items));
   DAY.note = res.note;
   DAY.warn.menu = res.partialWarn || null;
   saveDay();

@@ -527,6 +527,7 @@ const kosherOk = (f, mealTags) => !S.diet.has('kosher') ||
 // של שמירה. ⇒ buildMenu בונה שוב, *רק כשיש חריגה*, עם denseLevel: 1 = טופו/סייטן לפני קטנייה,
 // 2 = מותר אותו מקור גם בארוחה שנייה, 3 = מוצא אחרון: רצפת חלבון 1.2 ג/ק"ג (מתאמן 1.4) במקום 1.6. מי שסימן קטנייה כאהובה מקבל אותה (העדפות מנצחות).
 let denseLevel = 0;
+let lockedP = 0;   // באיזון אמצע-יום: החלבון שכבר נאכל/ננעל, כדי שרצפת המוצא האחרון תהיה יומית
 const isDensePlant = f => f.tags.includes('legume') && !f.dip && f.p * 4 / f.cal >= 0.45;
 
 function pickDense(pool, used, calT, protT, maxG) {
@@ -1138,7 +1139,7 @@ function reconcile(meals, used, ctx) {
     if (prot.length && protCal > 0) {
       // 1.6 ג/ק"ג; במוצא האחרון (denseLevel 3) מוותרים על קצת חלבון כדי לא לבטל את החיטוב
       const protFloor = denseLevel < 3 ? protCutFloor()
-        : Math.min(S.proteinG, Math.round((S.protRefW || S.weight) * (S.noTrain ? 1.2 : 1.4)));
+        : Math.min(S.proteinG, Math.round((S.protRefW || S.weight) * (S.noTrain ? 1.2 : 1.4)) - lockedP);
       const dP = meals.reduce((s, m) => s + m.totP, 0);
       const maxRemoveP = Math.max(0, dP - protFloor);
       const floorFactor = shrinkP > 0 ? Math.max(0, 1 - maxRemoveP / shrinkP) : 1;
@@ -1458,33 +1459,45 @@ function addedSnackTime(meals, eaten) {
   return taken.has(q) ? '' : minsToTime(q);
 }
 
-// בונה את היום; בחיטוב שיוצא יותר מ-5% מעל היעד מנסה שוב עם חלבון צפוי מהצומח, ולוקח את הקרוב ביותר ליעד
-function buildMenu() {
-  const attempt = () => {
-    const meals = buildMenuOnce();
-    const over = meals.reduce((s, m) => s + (m.removed ? 0 : m.totCal), 0) / Math.max(S.target, 1) - 1;
-    return { meals, over, menuWarning: S.menuWarning, kosherSep: S.kosherSep };
-  };
+// חיטוב צמחוני/טבעוני שיוצא יותר מ-5% מעל היעד: מנסים שוב עם חלבון צפוי מהצומח, ולוקחים את הקרוב ביותר ליעד.
+// attempt מחזירה { over, ... }; משותף לבניית תפריט ולאיזון באמצע היום.
+function bestWithDense(attempt, maxLevel = 3) {
   let best;
   try {
     denseLevel = 0;
     best = attempt();
     // רק לצמחוני/טבעוני: לאוכלי בשר אין כאן מקור צפוי חדש, והצעד השלישי היה מוריד להם חלבון סתם
-    while (S.goal === 'cut' && (S.diet.has('vegan') || S.diet.has('vegetarian')) && best.over > 0.05 && denseLevel < 3) {
+    while (S.goal === 'cut' && (S.diet.has('vegan') || S.diet.has('vegetarian')) && best.over > 0.05 && denseLevel < maxLevel) {
       denseLevel++;
       const next = attempt();
+      next.level = denseLevel;
       // תפריט עם פחות חלבון נבחר רק אם הוא קרוב ליעד באופן מורגש (2 נק' אחוז), לא על עשירית אחוז
       if (Math.abs(next.over) < Math.abs(best.over) - (denseLevel > 2 ? 0.02 : 0)) best = next;
     }
   } finally { denseLevel = 0; }
+  return best;
+}
+
+const overTarget = meals => meals.reduce((s, m) => s + (m.removed ? 0 : m.totCal), 0) / Math.max(S.target, 1) - 1;
+
+function buildMenu() {
+  const best = bestWithDense(() => {
+    const meals = buildMenuOnce();
+    return { meals, over: overTarget(meals), menuWarning: S.menuWarning, kosherSep: S.kosherSep };
+  });
   S.menuWarning = best.menuWarning; S.kosherSep = best.kosherSep;
   return best.meals;
 }
 
 // מקור חלבון מהצומח שחוזר ביותר מארוחה אחת (רק denseLevel 2 ומעלה מייצר את זה) — להערה שליד הסיכום
-function repeatedPlant(meals) {
+// inMeal: רק אם אחת מההופעות נמצאת בארוחה שעונה לתנאי (באיזון: ארוחה שהמנוע בנה עכשיו)
+function repeatedPlant(meals, inMeal) {
   const live = meals.filter(m => !m.removed);
-  return ALL.find(f => isDensePlant(f) && live.filter(m => m.items.some(it => it.f && it.f.id === f.id)).length > 1) || null;
+  return ALL.find(f => {
+    if (!isDensePlant(f)) return false;
+    const at = live.filter(m => m.items.some(it => it.f && it.f.id === f.id));
+    return at.length > 1 && (!inMeal || at.some(inMeal));
+  }) || null;
 }
 
 function buildMenuOnce() {
@@ -1718,7 +1731,27 @@ function rebuildRest(meals, eaten, mealIdx, actualItems, opts) {
 // שלוש מדרגות: בנייה רגילה / נשנוש קל / חצה את היעד. משמש גם את "אכלתי משהו אחר"
 // וגם הוספת/הסרת פינוק באמצע יום (בלי לאפס סימונים).
 // משנה את meals/eaten במקום; מחזיר { note, partialWarn } להצגה.
+const isLockedMeal = (m, isEaten) => isEaten || m.type === 'treat' || m.type === 'treatmeal' || m.edited;
+
+// כל ניסיון רץ על עותק; רק הנבחר נכתב חזרה לאותם אובייקטים (DAY.meals / DAY.eaten מוחזקים ב-ui.js)
 function rebalanceDay(meals, eaten) {
+  const best = bestWithDense(() => {
+    const ms = meals.map(m => ({ ...m, items: [...m.items] })), ea = [...eaten];
+    const res = rebalanceOnce(ms, ea);
+    return { ms, ea, res, over: overTarget(ms) };
+  }, S.diet.has('vegan') ? 3 : 2);   // לצמחוני הורדת החלבון באמצע היום עלתה יותר ממה שנתנה (ימים דלי-חלבון 61 ← 91 מ-144)
+  best.ms.forEach((m, i) => {
+    if (!meals[i]) { meals.push(m); return; }
+    Object.keys(meals[i]).forEach(k => delete meals[i][k]);
+    Object.assign(meals[i], m);
+  });
+  eaten.splice(0, eaten.length, ...best.ea);
+  const rep = best.level >= 2 && repeatedPlant(meals, m => !isLockedMeal(m, eaten[meals.indexOf(m)]));
+  if (rep) best.res.repeatId = rep.id;   // המנוע בחר לחזור על מקור חלבון — מפעיל את ההערה ב-dayHtml
+  return best.res;
+}
+
+function rebalanceOnce(meals, eaten) {
   // 🔑 כל איזון מתחיל ממבנה היום המקורי (11/11/2026). עד אז ארוחה שהמנוע מחק (חצית את היעד /
   //    יתרה קטנה / צמצום מספר ארוחות) נשארה מחוקה לתמיד: הוספת שווארמה מחקה את אחה"צ והערב,
   //    הסרתה השאירה "בוקר + נשנוש קל + שלושה נשנוש נוסף" — 30 מתוך 30 בבדיקה.
@@ -1738,7 +1771,7 @@ function rebalanceDay(meals, eaten) {
   // והמנוע לא רשאי לבנות אותה מחדש. בלי זה, עריכה בארוחה אחת נמחקה ברגע
   // שנגעו בארוחה אחרת ולחצו איזון — אובדן נתונים שקט. (דווח 08/08/2026)
   // פינוק-ארוחה נעול כמו פינוק: אוכלים אותו כמו שהוא, ושאר היום מתאזן סביבו
-  const isLockedIdx = i => eaten[i] || meals[i].type === 'treat' || meals[i].type === 'treatmeal' || meals[i].edited;
+  const isLockedIdx = i => isLockedMeal(meals[i], eaten[i]);
   const open = meals.map((m, i) => ({ m, i })).filter(x => !isLockedIdx(x.i) && !x.m.removed);
   const lockedMeals = meals.filter((m, i) => isLockedIdx(i) && !m.removed);
   const isWorkout = x => !!x.m.tag;   // ארוחת לפני/אחרי אימון — מוגנת: לא נמחקת ולא מאבדת את החלבון
@@ -1752,6 +1785,8 @@ function rebalanceDay(meals, eaten) {
     if (it.isSaladGroup) (it._comps || []).forEach(c => c.f && used.set(c.f.id, (used.get(c.f.id) || 0) + c.g));
     else if (it.f && it.f.id > 0) used.set(it.f.id, (used.get(it.f.id) || 0) + it.g);
   }));
+  // בכמה ארוחות (לא שורות) — כמו use(); שתי שורות טופו באותה ארוחה הן ארוחה אחת
+  lockedMeals.forEach(m => new Set(m.items.filter(it => it.f).map(it => it.f.id)).forEach(id => used.set('n' + id, (used.get('n' + id) || 0) + 1)));
   const ctx = { usedCarbCats: new Set() };
 
   // כשרות: מחשבים מחדש את חלון 6 השעות לכל ארוחה פתוחה, מול היום *כפי שהוא עכשיו* —
@@ -1826,6 +1861,7 @@ function rebalanceDay(meals, eaten) {
     S.fatG     = Math.max(10, S.fatG - Math.round(sum('totF')));
     S.carbG    = Math.max(20, S.carbG - Math.round(sum('totC')));
     S.menuWarning = null;
+    lockedP = Math.round(sum('totP'));
 
     const openMeals = open.map(x => x.m);
 
@@ -1878,6 +1914,7 @@ function rebalanceDay(meals, eaten) {
     partialWarn = S.menuWarning;
   } finally {
     Object.assign(S, saved);
+    lockedP = 0;
   }
 
   // אזהרת אי-ההתאמה הכללית מנוסחת לבניית תפריט מלא ("הסר מאכלים מועדפים...") — באמצע יום
