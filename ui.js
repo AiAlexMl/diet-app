@@ -147,6 +147,9 @@ function deserializeDay(d) {
   };
 }
 
+// ימים ומועדפים שנשמרו לפני 25/12/2026 מחזיקים "מנה (30g)" גם ל-60g — מתקנים בטעינה
+const trueLabel = (f, it) => f && f.unitLabel && !f.plural && it.dispG === f.unitLabel ? unitAmountLabel(f, it.g) : it.dispG;
+
 function deserializeMeals(meals) {
   const item = it => it.salad
     ? { isSaladGroup: true, label: it.label, parts: it.parts,
@@ -156,7 +159,7 @@ function deserializeMeals(meals) {
     : it.manual
     ? { f: { id: -1, name: it.name, prep: '', tags: [] }, g: 0, dispG: '', displayName: it.displayName,
         cal: it.cal, p: it.p, c: it.c, fat: it.fat, fib: it.fib }
-    : { f: FOOD_BY_ID[it.id], g: it.g, dispG: it.dispG, displayName: it.displayName,
+    : { f: FOOD_BY_ID[it.id], g: it.g, dispG: trueLabel(FOOD_BY_ID[it.id], it), displayName: it.displayName,
         cal: it.cal, p: it.p, c: it.c, fat: it.fat, fib: it.fib };
   return meals.map(m => ({ ...m, items: m.items.map(item).filter(it => it.isSaladGroup || it.f) }));
 }
@@ -2473,21 +2476,34 @@ function closeDisclaimer() {
 }
 
 // ── הדפסה/PDF בעמוד אחד: מכווצים את התפריט כך שייכנס לדף A4 יחיד (כל מספר ארוחות) ──
-// מודדים את גובה התוכן כשהכרום מוסתר (אותה רשימת סלקטורים כמו ב-@media print ב-style.css)
+// מודדים עם כללי ה-@media print האמיתיים מתוך הגיליונות. רשימה ידנית התיישנה, ומדדה גם מה שלא מודפס:
+// תפריט רגיל הודפס ב-77% והשאיר רבע עמוד ריק (25/12/2026). הרשימה נשארה גיבוי ל-file://, ששם הכללים חסומים.
 // ומחשבים zoom שמתאים לעמוד. beforeprint חל גם על window.print() מהכפתור.
 const PRINT_HIDE_SEL = '.step-bar,.disclaimer-overlay,.nav-btns,.treat-bar,.day-progress,' +
   '.eaten-btn,.alt-btn,.meal-edit-btn,.item-remove,.item-never,.treat-remove,.coach-cta,.site-footer,' +
   '.macro-row,.food-thumb,.tips-box,.treat-tip,.day-note,.first-hint';
+function printRules() {
+  let css = '';
+  for (const sheet of document.styleSheets) {
+    try {
+      for (const r of sheet.cssRules)
+        if (r.media && r.media.mediaText === 'print') for (const q of r.cssRules) if (q.selectorText) css += q.cssText;
+    } catch (e) { /* גיליון ממקור אחר / file:// */ }
+  }
+  // רוחב הדף ולא רוחב הטלפון: במסך צר השורות נשברות והגובה הנמדד גדול מהמודפס
+  return css ? css + ' .app-wrapper{width:560px!important;max-width:none!important}'
+    : PRINT_HIDE_SEL + '{display:none!important} .app-wrapper{min-height:auto!important;padding:4px 10px!important}';
+}
 function fitMenuToOnePage() {
   const wrap = document.querySelector('.app-wrapper');
   if (!wrap) return;
   wrap.style.zoom = '';
   const s = document.createElement('style');
-  s.textContent = PRINT_HIDE_SEL + '{display:none!important} .app-wrapper{min-height:auto!important;padding:4px 10px!important}';
+  s.textContent = printRules();
   document.head.appendChild(s);
   const contentH = wrap.scrollHeight;     // גובה התוכן כפי שיודפס (כרום מוסתר)
   s.remove();
-  const pageH = (297 - 20) * 96 / 25.4 * 0.96;   // A4 פחות שולי 10מ"מ, עם ~4% מרווח ביטחון
+  const pageH = (297 - 20) * 96 / 25.4 * 0.92;   // A4 פחות שולי 10מ"מ, עם ~8% מרווח (דפדפן שמתעלם מ-@page משתמש בשוליים גדולים יותר)
   if (contentH > pageH) wrap.style.zoom = String(Math.max(0.6, +(pageH / contentH).toFixed(3)));
 }
 window.addEventListener('beforeprint', fitMenuToOnePage);

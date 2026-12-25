@@ -140,3 +140,5 @@ Shown on page load via HTML (`.disclaimer-overlay` always visible at start). `cl
 ## Save / Print to PDF (implemented)
 
 The menu screen has a "📄 שמירה כ-PDF" button → `window.print()`. A `@media print` block in `style.css` hides the interactive chrome (nav / treat-bar / progress / eaten+edit buttons / `.coach-cta` / step-bar) so the browser's "save as PDF" yields a clean menu-only sheet — no build step, no library.
+
+`fitMenuToOnePage()` (on `beforeprint`) zooms the menu to one A4 page. It measures with the **live `@media print` rules** read from the stylesheets (`printRules()`), so hiding something in print CSS is enough; `PRINT_HIDE_SEL` is only the `file://` fallback. Test: `internal/print-label-test.mjs`.

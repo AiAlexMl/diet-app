@@ -191,6 +191,16 @@ function setMacros(it, f, g) {
   return it;
 }
 
+// תווית אמת לפריט שאין לו plural: unitLabel מתאר יחידה *אחת*. 60g קורנפלקס הוצגו כ"מנה (30g)", ו-20g דבש
+// כ"כפית (10g)" (נמצא 25/12/2026, ~16% מהתפריטים). multi = לשון רבים לתצוגה בלבד; בשונה מ-plural הוא לא
+// הופך את הפריט למנוף יחידות, ולכן לא משנה תפריטים. בלי multi — גרמים.
+function unitAmountLabel(f, g) {
+  if (!f.unitG || Math.abs(g - f.unitG) <= f.unitG * 0.1) return f.unitLabel;
+  const n = g / f.unitG;
+  if (f.multi && n > 1 && Number.isInteger(n)) return `${n} ${f.multi}${f.unitLabel.includes('(') ? ` (${g}g)` : ''}`;
+  return `${Math.round(g)}${f.drink || /ml|מ"ל/.test(f.unitLabel) ? 'ml' : 'g'}`;
+}
+
 function mkItem(f, g) {
   let dispG, displayName;
   if (f.isEgg) {
@@ -213,7 +223,7 @@ function mkItem(f, g) {
     g = n * f.unitG;
     dispG = n === 1 ? f.unitLabel : `${n} ${f.plural}`;
   } else if (f.unitLabel) {
-    dispG = f.unitLabel;
+    dispG = unitAmountLabel(f, g);
   } else {
     dispG = `${g}g`;
   }

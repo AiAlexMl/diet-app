@@ -1260,7 +1260,7 @@ input[type="number"]:focus {
   .step-bar, .disclaimer-overlay, .nav-btns, .treat-bar, .day-progress,
   .eaten-btn, .alt-btn, .meal-edit-btn, .item-remove, .item-never, .treat-remove,
   .coach-cta, .confetti-layer, .site-footer,
-  .fav-heart, .menu-quiet-actions, .reset-link, .account-btn, .app-toast, .img-lightbox { display: none !important; }
+  .fav-heart, .menu-quiet-actions, .reset-link, .account-btn, .app-toast, .img-lightbox, .picker-overlay { display: none !important; }
   /* צמצום לדף אחד: בלי מאקרו פר-ארוחה, בלי תמונות, בלי טיפים (הסיכום בסוף נשאר) */
   .macro-row, .food-thumb, .tips-box, .treat-tip, .day-note, .first-hint, .print-hint,
   .bmi-warning, .field-error { display: none !important; }
