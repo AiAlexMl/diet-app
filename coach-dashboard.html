@@ -179,7 +179,11 @@
   var GOALS = { cut: 'חיטוב', maintain: 'שמירה', bulk: 'מסה' };
 
   // גרף מגמת המשקל. shape כבר מגיע מהשרת מנורמל 0-1 — אין כאן ק"ג בשום שלב.
-  function sparkline(shape) {
+  // good = הכיוון הרצוי לפי המטרה: במסה עלייה היא ההצלחה, ולכן ירוקה. (25/12/2026)
+  var goodUp = function (goal) { return goal === 'bulk'; };
+  // יציב = אותו סף לקו ולתווית, אחרת קו אדום ליד "יציב"
+  var isFlat = function (delta) { var d = Number(delta); return !isFinite(d) || Math.abs(d) < 0.3; };
+  function sparkline(shape, goal, delta) {
     var w = 64, h = 22;
     if (!shape || shape.length < 2) return '';
     var xs = function (i) { return i * (w / (shape.length - 1)); };
@@ -187,19 +191,27 @@
     var d = shape.map(function (v, i) {
       return (i ? 'L' : 'M') + xs(i).toFixed(1) + ',' + ys(Number(v)).toFixed(1);
     }).join(' ');
-    var up = Number(shape[shape.length - 1]) > Number(shape[0]);
+    var stroke = isFlat(delta) ? '#94a3b8' : (Number(delta) > 0) === goodUp(goal) ? '#10b981' : '#dc2626';
     return '<svg width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + ' ' + h + '" aria-hidden="true">' +
-      '<path d="' + d + '" fill="none" stroke="' + (up ? '#dc2626' : '#10b981') +
+      '<path d="' + d + '" fill="none" stroke="' + stroke +
       '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></svg>';
   }
-  function trendLabel(delta) {
+  function trendLabel(delta, goal) {
     var d = Number(delta);
-    if (!isFinite(d) || Math.abs(d) < 0.3) return '<span class="trend fl">→ יציב</span>';
-    return '<span class="trend ' + (d < 0 ? 'dn' : 'up') + '">' +
+    if (isFlat(delta)) return '<span class="trend fl">→ יציב</span>';
+    return '<span class="trend ' + ((d > 0) === goodUp(goal) ? 'dn' : 'up') + '">' +
       (d < 0 ? '▼' : '▲') + ' ' + Math.abs(d).toFixed(1) + ' ק"ג</span>';
   }
 
   var me = null;
+  var inviteOpen = false;   // אחרי רענון הלינק התיבה נשארת פתוחה, אחרת לא רואים את החדש
+  var MSG_LOAD = 'לא הצלחנו לטעון. נסו שוב בעוד רגע.';
+  var MSG_ACT  = 'הפעולה לא הצליחה. נסו שוב.';
+  var MSG_INV  = 'הלינק לא תקף או שכבר נוצל. בקשו לינק חדש.';
+  function renderMsg(t) {
+    root.innerHTML = '<div class="empty">' + esc(t) + '</div>';
+    document.getElementById('signout').hidden = false;
+  }
 
   // ── מיתוג המאמנת ──
   // brand_color נשמר בטבלה ולא היה בשימוש, ולכן הדשבורד נראה כמו ברירת מחדל
@@ -257,7 +269,7 @@
 
   function renderShell(rows) {
     var flags = rows.filter(function (r) { return r.needs_attention; }).length;
-    var active = rows.filter(function (r) { return r.days_silent <= 1; }).length;
+    var active = rows.filter(function (r) { return r.days_silent === 0; }).length;
 
     var html =
       '<div class="coach-bar">' +
@@ -266,7 +278,7 @@
         '<div class="coach-sub">' + esc(me.tagline || 'ShapEat') + '</div></div>' +
         '<div class="coach-stats">' +
           '<div><div class="n">' + rows.length + '</div><div class="l">מתאמנים</div></div>' +
-          '<div><div class="n">' + active + '</div><div class="l">פעילות היום</div></div>' +
+          '<div><div class="n">' + active + '</div><div class="l">סימנו היום</div></div>' +
           '<div><div class="n">' + flags + '</div><div class="l">צריכים תשומת לב</div></div>' +
         '</div>' +
       '</div>' +
@@ -274,7 +286,7 @@
       // הלינק הוא פעולת התקנה שנעשית פעם אחת, לא התוכן היומיומי. כשאין עדיין
       // מתאמנות הוא הדבר היחיד שיש לעשות ולכן פתוח; ברגע שיש רשימה הוא מתקפל
       // לשורה אחת, כדי שהמתאמנות יתפסו את המסך ולא תיבת ההעתקה.
-      '<details class="invite"' + (rows.length ? '' : ' open') + '>' +
+      '<details class="invite"' + (rows.length && !inviteOpen ? '' : ' open') + '>' +
         '<summary><span>לינק ההזמנה שלך</span><span class="inv-chev">▾</span></summary>' +
         '<p>שלחו אותו למתאמן/ת. הם יראו מסך הסכמה עם השם שלך, ויחליטו בעצמם מה לשתף.<br>' +
         'אם הלינק הגיע לידיים לא נכונות, רעננו אותו והישן יפסיק לעבוד מיד.</p>' +
@@ -293,7 +305,7 @@
       // שעומדים לכתוב לה. מאמנת עם 20 מתאמנות סורקת, היא לא קוראת 20 כרטיסים.
       html += '<div class="roster">' + rows.map(function (r, i) {
         var wm = (r.weight_delta != null && r.weight_shape)
-          ? '<span class="metric">משקל ' + sparkline(r.weight_shape) + ' ' + trendLabel(r.weight_delta) + '</span>'
+          ? '<span class="metric">משקל ' + sparkline(r.weight_shape, r.goal, r.weight_delta) + ' ' + trendLabel(r.weight_delta, r.goal) + '</span>'
           : '';
         var ratio = (r.last_eaten != null)
           ? '<span class="metric">בפעם האחרונה <b>' + esc(r.last_eaten) + ' מתוך ' + esc(r.last_planned) + '</b> ארוחות</span>'
@@ -331,7 +343,9 @@
     document.getElementById('irot').onclick = async function () {
       if (!confirm('לרענן את הלינק? הישן יפסיק לעבוד מיד. מי שכבר מחובר/ת לא מושפע/ת.')) return;
       var r = await sb.rpc('rotate_invite');
-      if (!r.error) { me.invite_code = r.data; load(); }
+      if (r.error || !r.data) { alert(MSG_ACT); return; }
+      me.invite_code = r.data; inviteOpen = true;
+      load();
     };
     Array.prototype.forEach.call(root.querySelectorAll('.row-head'), function (h) {
       var open = function () { h.parentElement.classList.toggle('open'); };
@@ -342,8 +356,9 @@
       b.onclick = async function (e) {
         e.stopPropagation();
         if (!confirm('להסיר את ' + b.dataset.name + '? השם יפסיק להופיע כאן, ולא תראו יותר את ההתמדה.')) return;
-        await sb.from('coach_links').update({ status: 'revoked' })
+        var u = await sb.from('coach_links').update({ status: 'revoked' })
           .eq('trainee_id', b.dataset.id).eq('status', 'active');
+        if (u.error) { alert(MSG_ACT); return; }
         load();
       };
     });
@@ -412,24 +427,32 @@
 
   async function load() {
     var r = await sb.rpc('coach_roster');
-    if (r.error) { root.innerHTML = '<div class="empty">טעינת הנתונים נכשלה.<br>' + esc(r.error.message) + '</div>'; return; }
+    if (r.error) { renderMsg(MSG_LOAD); return; }
     renderShell(r.data || []);
   }
 
   async function start() {
+    var claimUsed = false;
     var s = (await sb.auth.getSession()).data.session;
 
     // ?invite=<code> — תביעת חשבון חד-פעמית מהלינק שאלכס שלח
     var inv = new URLSearchParams(location.search).get('invite');
     if (s && inv && /^[0-9a-f-]{36}$/i.test(inv)) {
-      await sb.rpc('claim_coach', { invite: inv });
+      var cl = await sb.rpc('claim_coach', { invite: inv });
+      // תקלה זמנית: הקוד נשאר בכתובת, ורענון הדף מנסה שוב. רק תשובה סופית מהשרת מוחקת אותו.
+      // 22xxx = קוד פגום, 23xxx = לחשבון כבר יש פרופיל מאמן: גם אלה סופיות, ונסיון חוזר לא יעזור.
+      var used = !!cl.error && (/invalid or used invite/.test(cl.error.message || '') || /^2[23]/.test(cl.error.code || ''));
+      if (cl.error && !used) { renderMsg(MSG_LOAD); return; }
       history.replaceState(null, '', location.pathname);
+      claimUsed = used;
     }
 
     if (!s) { renderLogin(); return; }
 
     var c = await sb.from('coaches').select('display_name,tagline,invite_code,slug,brand_color').maybeSingle();
-    if (c.error || !c.data) {
+    if (c.error) { renderMsg(MSG_LOAD); return; }          // תקלה אינה "אינך מאמן"
+    if (!c.data && claimUsed) { renderMsg(MSG_INV); return; }   // מאמן קיים שפתח שוב לינק ישן פשוט נכנס
+    if (!c.data) {
       root.innerHTML = '<div class="empty">החשבון הזה אינו מחובר לפרופיל מאמן/ת.<br>' +
         'אם קיבלתם לינק הזמנה, פתחו אותו שוב.</div>';
       document.getElementById('signout').hidden = false;
