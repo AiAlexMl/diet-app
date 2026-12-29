@@ -765,7 +765,7 @@
       //    מאמן עם מתאמן יחיד קיבל את הקישור של המתאמן כאילו היה שלו. (סקירת קוד 17/12/2026)
       const { data: link } = await sb.from('coach_links')
         .select('coach_id').eq('trainee_id', session.user.id).eq('status', 'active').maybeSingle();
-      let c = null;
+      let c = null, own = false;                       // own = המאמן/ת עצמו/ה, לא מתאמן/ת
       if (link && link.coach_id) {
         const { data: pub } = await sb.from('coaches_public')
           .select('slug,display_name,tagline,brand_color,logo_path')
@@ -775,12 +775,16 @@
       // מאמן/ת אינם מתאמנים של עצמם (006 חוסם), ולכן אין להם שורת קישור. הם
       // עדיין אמורים לראות את המותג שלהם באפליקציה — גם כדי להדגים אותו ללקוחה.
       if (!c) {
-        const own = await sb.from('coaches')
+        const mine = await sb.from('coaches')
           .select('slug,display_name,tagline,brand_color,logo_path').maybeSingle();
-        c = own && own.data;
+        c = mine && mine.data;
+        own = !!c;
       }
+      if (!session) return;                            // התנתקות באמצע השאילתות: לא מחזירים מיתוג
       if (c) {
-        lsSet(LINKED_KEY, '1');                        // מסמנים שהיה קישור
+        // '1' = מתאמן/ת מקושר/ת, '2' = המאמן/ת עצמו/ה. נשמר במכשיר ולא בזיכרון, כדי שגם
+        // יציאה לפני שהשאילתות חזרו תדע של מי המותג.
+        lsSet(LINKED_KEY, own ? '2' : '1');
         if (lsGet('shapeat-coach') === c.slug) return; // כבר ממותג נכון
         const brand = { slug: c.slug, name: c.display_name, tagline: c.tagline,
           color: c.brand_color, color2: null, logo: c.logo_path || null };
@@ -802,11 +806,28 @@
       // מי שהגיעה מלינק ממותג וטרם אישרה נשארת ממותגת — המאמנת הביאה אותה,
       // ולא נוריד לה את הווייט-לייבל באמצע השוטטות. (הוכרע 09/08/2026)
       if (lsGet(LINKED_KEY)) {
-        lsSet(LINKED_KEY, '');
-        try { lsSet('shapeat-coach', ''); localStorage.removeItem('shapeat-coach-brand'); } catch (e) {}
-        location.reload();                             // חוזרים למותג הבית
+        clearBrand();
+        reloadHome();                                  // חוזרים למותג הבית
       }
     } catch (e) {}
+  }
+
+  // יציאה מהחשבון ומיתוג (אלכס, 29/12/2026): **מאמן** שיצא חוזר ל-ShapEat, אחרת השם והצבעים
+  // שלו נשארים במכשיר וגם בנייה של אחרים נרשמת באירועים על שמו. **מתאמן** שיצא ועדיין מקושר
+  // נשאר ממותג: המאמן הביא אותו, כמו ההכרעה מ-09/08/2026 על לינק ממותג.
+  // נקרא רק ביציאה שהמשתמש בחר, לא ב-SIGNED_OUT (טוקן שפג). ההתחברות הבאה מחזירה את המותג.
+  function clearBrand() {
+    try { lsSet('shapeat-coach', ''); lsSet(LINKED_KEY, '');
+          localStorage.removeItem('shapeat-coach-brand'); } catch (e) {}
+  }
+  // טעינה מחדש במותג הבית. ⚠️ מי שנכנס מלינק ממותג עדיין עם ?coach= בכתובת, ו-coach-theme היה
+  // ממתג שוב. מנקים כאן ולא ב-clearBrand: סגירת מודאל עושה history.back() אסינכרוני שמחזיר את הכתובת.
+  function reloadHome() {
+    try {
+      const u = new URL(location.href);
+      if (u.searchParams.has('coach')) { u.searchParams.delete('coach'); history.replaceState(null, '', u); }
+    } catch (e) {}
+    location.reload();
   }
 
   // מחזיר true רק אם הניתוק נשמר בשרת. לפני 17/12/2026 השגיאה לא נבדקה, והמתאמן קיבל
@@ -820,8 +841,7 @@
       track('consent_revoked');
       // מנקים גם את הסימון וגם את המטמון, אחרת syncCoachBrand יזהה "היה קישור
       // ואין" ויבצע רענון מיותר בטעינה הבאה
-      try { lsSet('shapeat-coach', ''); lsSet(LINKED_KEY, '');
-            localStorage.removeItem('shapeat-coach-brand'); } catch (e) {}
+      clearBrand();
       showToastSafe('נותקת מהמאמן/ת');
       return true;
     } catch (e) { showToastSafe('הניתוק נכשל, נסו שוב'); return false; }
@@ -1163,9 +1183,16 @@
       // ⚠️ כאן ולא ב-SIGNED_OUT: Supabase יורה SIGNED_OUT גם לבד (טוקן שפג), ואז כוונת
       //    חיבור באמצע התחברות הייתה נמחקת בלי שהמשתמש בחר להתנתק. (סקירת קוד 17/12/2026)
       lsSet(JOIN_KEY, '');
+      logout.disabled = true;
+      // מה שממתין להעלאה (למשל מחיקת מועדף) חי בזיכרון בלבד: מעלים לפני שהחיבור נסגר,
+      // ולא יותר מ-3 שניות, כדי שרשת איטית לא תתקע את היציאה.
+      clearTimeout(pushTimer);
+      await Promise.race([push(), new Promise(r => setTimeout(r, 3000))]);
       try { await sb.auth.signOut(); } catch (e) {}
       closeAccountModal();
       showToastSafe('התנתקת ✓ הנתונים במכשיר נשארו');
+      // טעינה מחדש כי הצבעים מוחלים רק בעלייה; ההשהיה כדי שההודעה תיקרא
+      if (lsGet(LINKED_KEY) === '2') { clearBrand(); setTimeout(reloadHome, 1200); }
     };
     const del = document.createElement('button');
     del.className = 'account-delete';
@@ -1174,7 +1201,8 @@
       if (!confirm('למחוק את החשבון לצמיתות?\nכל הימים והתפריטים השמורים בענן יימחקו ולא ניתן יהיה לשחזר אותם.\nהנתונים השמורים במכשיר הזה יישארו, עד שחשבון אחר יתחבר בו.')) return;
       try {
         await deleteAccountNow();
-        location.reload();
+        if (lsGet(LINKED_KEY)) { clearBrand(); reloadHome(); }   // הקישור למאמן נמחק עם החשבון
+        else location.reload();
       } catch (e) { showToastSafe('המחיקה נכשלה — נסה שוב'); }
     };
     // ניתוק מהמאמן/ת — מוצג רק כשקיים קישור פעיל. אפקט מיידי דרך RLS.
