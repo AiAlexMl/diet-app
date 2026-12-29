@@ -37,10 +37,14 @@
   const meta  = parse(lsGet(META_KEY)) || {};
   const dirty = { prefs: false, day: false, favs: false, weight: false };  // weight נדלק בעלייה אם ה-outbox השמור לא ריק (למטה)
   let pushTimer = null;
-  // outbox למועדפים: אילו fav_id ממתינים לעלייה/מחיקה. caveat מתועד: מחיקה offline
-  // שלא הגיעה לשרת (הטאב נסגר לפני retry) תקום לתחייה מהענן ב-pull הבא — מקובל ל-v1.
-  const pendingFavUpserts = new Set();
-  const pendingFavDeletes = new Set();
+  // outbox למועדפים: אילו fav_id ממתינים לעלייה/מחיקה. נשמר גם ב-localStorage (30/12/2026):
+  // ההתנתקות מנקה את המכשיר וצריכה לדעת מה באמת ממתין, גם אחרי רענון.
+  const FAV_OUTBOX_KEY = 'shapeat-fav-outbox';
+  const _fob = parse(lsGet(FAV_OUTBOX_KEY)) || {};
+  const pendingFavUpserts = new Set(Array.isArray(_fob.up) ? _fob.up : []);
+  const pendingFavDeletes = new Set(Array.isArray(_fob.del) ? _fob.del : []);
+  const saveFavOutbox = () => lsSet(FAV_OUTBOX_KEY,
+    JSON.stringify({ up: [...pendingFavUpserts], del: [...pendingFavDeletes] }));
   // שקילות: ה-outbox נשמר גם ב-localStorage. בזיכרון בלבד, שקילה שהוזנה offline והטאב
   // נסגר לפני ההעלאה לא הגיעה לענן לעולם (pull ממזג רק מהענן פנימה). (סקירת קוד 17/12/2026)
   const WEIGHT_OUTBOX_KEY = 'shapeat-weight-outbox';
@@ -81,27 +85,44 @@
   function markDirty(kind) {
     meta[kind] = nowIso(); saveMeta();
     dirty[kind] = true;
+    if (kind === 'favs') saveFavOutbox();
     clearTimeout(pushTimer);
     pushTimer = setTimeout(push, 2000);        // דחיפה אחרי 2 שניות שקט
   }
 
-  async function push() {
+  // ⚠️ שינוי יכול להגיע באמצע העלאה: מכבים דגל ומרוקנים תור רק ממה שבאמת עלה
+  const drop = (set, ids) => ids.forEach(id => set.delete(id));
+  // מה שתוקן שוב בזמן שהגרסה הקודמת עלתה (אותו מזהה, saved_at חדש) נשאר בתור
+  const dropSent = (set, ids, key, rows, now) => {
+    const sent = new Map(rows.map(x => [x[key], x.saved_at || x.client_updated_at]));
+    const cur  = new Map(now.map(x => [x[key], x.saved_at]));
+    drop(set, ids.filter(id => !sent.has(id) || !cur.has(id) || cur.get(id) === sent.get(id)));
+  };
+  const inFlight = new Set();                  // ההתנתקות ממתינה לכולן: ישנה שמגיעה אחרונה דורסת חדשה
+  function push() {
+    if (!session) return Promise.resolve();
+    if (meta.pending) return firstMerge();     // קודם מביאים מהחשבון, אחרת מכשיר ריק היה דורס אותו
+    const run = doPush().finally(() => inFlight.delete(run));
+    inFlight.add(run);
+    return run;
+  }
+  async function doPush() {
     if (!session) return;
     const uid = session.user.id;
     try {
       if (dirty.prefs || dirty.day || dirty.favs) {   // שורת profiles חייבת להתקיים לפני day_logs/favorites (FK)
-        const rec = { id: uid };
+        const rec = { id: uid }, at = meta.prefs;
         const state = parse(lsGet(STATE_KEY));
         if (dirty.prefs && state) { rec.prefs = state; rec.prefs_updated_at = meta.prefs || nowIso(); }
         const { error } = await sb.from('profiles').upsert(rec);
         if (error) return;                     // כשל רשת — הדגלים נשארים, ניסיון חוזר בפוקוס
-        dirty.prefs = false;
+        if (meta.prefs === at) dirty.prefs = false;
       }
       // ⚠️ מכאן כל שלב עצמאי: כשל בו משאיר את הדגל שלו דולק וממשיכים לשלב הבא.
       //    לפני 17/12/2026 כל כשל עשה return, וכך מועדף שנדחה (תקרת השורות בענן)
       //    עצר לצמיתות גם את העלאת השקילות. (סקירת קוד)
       if (dirty.day) dayStage: {
-        const payload = parse(lsGet(DAY_KEY));
+        const payload = parse(lsGet(DAY_KEY)), at = meta.day;
         if (payload && payload.date) {
           const { error } = await sb.from('day_logs').upsert({
             trainee_id: uid, date: payload.date,
@@ -110,16 +131,17 @@
           if (error) break dayStage;
           await pushSummary(uid, payload);
         }
-        dirty.day = false;
+        if (meta.day === at) dirty.day = false;
       }
       if (dirty.favs) favStage: {
         // סדר מכוון: מחיקות וגיזום *לפני* השמירה. אחרי, הם לא היו רצים אצל מי שכבר
         // בתקרת ה-100, כי שם השמירה עצמה נדחית. (סקירת קוד על התיקון, 17/12/2026)
         if (pendingFavDeletes.size) {
+          const ids = [...pendingFavDeletes];
           const { error } = await sb.from('favorites')
-            .delete().eq('trainee_id', uid).in('fav_id', [...pendingFavDeletes]);
+            .delete().eq('trainee_id', uid).in('fav_id', ids);
           if (error) break favStage;
-          pendingFavDeletes.clear();
+          drop(pendingFavDeletes, ids); saveFavOutbox();
         }
         // הענן שומר עד 100 (טריגר 011), המכשיר 30. בלי גיזום, מה שנדחק מהמכשיר נשאר בענן,
         // ואחרי ~100 שמירות כל upsert נדחה. ⇒ משאירים בענן רק את 30 החדשים.
@@ -130,6 +152,7 @@
             await sb.from('favorites').delete().eq('trainee_id', uid).in('fav_id', old.map(r => r.fav_id));
         } catch (e) {}
         if (pendingFavUpserts.size) {
+          const ids = [...pendingFavUpserts];
           const local = parse(lsGet(FAV_KEY)) || [];
           const rows = local.filter(f => pendingFavUpserts.has(f.fav_id)).map(f => ({
             trainee_id: uid, fav_id: f.fav_id, date: f.date,
@@ -139,12 +162,13 @@
             const { error } = await sb.from('favorites').upsert(rows);
             if (error) break favStage;
           }
-          pendingFavUpserts.clear();           // גם fav שנדחק מה-cap המקומי לא יעלה שוב
+          dropSent(pendingFavUpserts, ids, 'fav_id', rows, parse(lsGet(FAV_KEY)) || []); saveFavOutbox();   // גם fav שנדחק מה-cap המקומי לא יעלה שוב
         }
-        dirty.favs = false;
+        dirty.favs = pendingFavUpserts.size > 0 || pendingFavDeletes.size > 0;
       }
       if (dirty.weight) {
         if (pendingWeightUpserts.size) {
+          const ids = [...pendingWeightUpserts];
           const local = readWeights();
           const rows = local.filter(w => pendingWeightUpserts.has(w.date)).map(w => ({
             trainee_id: uid, date: w.date, weight_kg: w.kg, client_updated_at: w.saved_at,
@@ -153,15 +177,16 @@
             const { error } = await sb.from('weight_logs').upsert(rows);
             if (error) return;
           }
-          pendingWeightUpserts.clear(); saveWeightOutbox();
+          dropSent(pendingWeightUpserts, ids, 'date', rows, readWeights()); saveWeightOutbox();
         }
         if (pendingWeightDeletes.size) {
+          const ids = [...pendingWeightDeletes];
           const { error } = await sb.from('weight_logs')
-            .delete().eq('trainee_id', uid).in('date', [...pendingWeightDeletes]);
+            .delete().eq('trainee_id', uid).in('date', ids);
           if (error) return;
-          pendingWeightDeletes.clear(); saveWeightOutbox();
+          drop(pendingWeightDeletes, ids); saveWeightOutbox();
         }
-        dirty.weight = false;
+        dirty.weight = pendingWeightUpserts.size > 0 || pendingWeightDeletes.size > 0;
       }
     } catch (e) { /* offline — הדגלים נשארים */ }
   }
@@ -170,26 +195,39 @@
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') { clearTimeout(pushTimer); push(); }
   });
-  window.addEventListener('focus', () => { if (dirty.prefs || dirty.day || dirty.favs || dirty.weight) push(); });
+  window.addEventListener('focus', () => { if (meta.pending || dirty.prefs || dirty.day || dirty.favs || dirty.weight) push(); });
 
   // ══════════ Pull: פעם אחת בעלייה — LWW פר-מפתח, המקומי גובר אם חדש יותר ══════════
+  // בלי תפריט במכשיר, מה שהוקלד בעמוד הראשי לפני ההתחברות (או בזמן שהיא נטענת) הוא טופס
+  // חלקי: החשבון גובר, אחרת שדה אחד היה דורס את הפרטים השמורים בו (30/12/2026)
+  const formOnly = () => !!meta.pending && !parse(lsGet(DAY_KEY));
+
+  // מחזיר false אם קריאת הפרטים או היום נכשלה (supabase-js מחזיר {error} ולא זורק)
   async function pull() {
-    if (!session) return;
+    if (!session) return false;
     const uid = session.user.id;
+    const gone = () => !session || session.user.id !== uid;   // תשובה שהגיעה אחרי התנתקות לא נכתבת למכשיר
     try {
-      const { data: prof } = await sb.from('profiles')
+      const { data: prof, error: profErr } = await sb.from('profiles')
         .select('prefs,prefs_updated_at').eq('id', uid).maybeSingle();
+      if (profErr || gone()) return false;
       if (prof && prof.prefs && prof.prefs_updated_at &&
-          (!meta.prefs || newer(prof.prefs_updated_at, meta.prefs))) {
+          (!meta.prefs || formOnly() || newer(prof.prefs_updated_at, meta.prefs))) {
         lsSet(STATE_KEY, JSON.stringify(prof.prefs));
         meta.prefs = prof.prefs_updated_at; saveMeta();
         try { loadState(); applyGender(); updateMacroDisplay(); } catch (e) {}
       }
-      const { data: row } = await sb.from('day_logs')
-        .select('payload,client_updated_at')
-        .eq('trainee_id', uid).eq('date', todayStr()).maybeSingle();
+      // היום האחרון ולא רק של היום (30/12/2026): התנתקות מנקה את המכשיר, ומי שיצא בערב והתחבר
+      // בבוקר היה מקבל עמוד ריק. יום קודם נכנס רק בהתחברות למכשיר נקי, ו-loadDay הופך אותו
+      // לתפריט הבסיס של היום, כמו אצל מי שלא התנתק.
+      const { data: lastRow, error: dayErr } = await sb.from('day_logs')
+        .select('date,payload,client_updated_at')
+        .eq('trainee_id', uid).lte('date', todayStr())
+        .order('date', { ascending: false }).limit(1).maybeSingle();
+      if (dayErr || gone()) return false;
+      const row = lastRow && (lastRow.date === todayStr() || formOnly()) ? lastRow : null;
       if (row && row.payload &&
-          (!meta.day || newer(row.client_updated_at, meta.day))) {
+          (!meta.day || formOnly() || newer(row.client_updated_at, meta.day))) {
         lsSet(DAY_KEY, JSON.stringify(row.payload));
         meta.day = row.client_updated_at; saveMeta();
         // אותו מסלול כמו בעליית עמוד, כולל { rebuild: true } (יום חדש שצריך תפריט חדש) —
@@ -200,6 +238,7 @@
       const { data: cloudFavs } = await sb.from('favorites')
         .select('fav_id,date,saved_at,payload')
         .eq('trainee_id', uid).order('saved_at', { ascending: false }).limit(30);
+      if (gone()) return false;
       if (Array.isArray(cloudFavs)) {
         const byId = {};
         (parse(lsGet(FAV_KEY)) || []).forEach(f => { byId[f.fav_id] = f; });
@@ -216,6 +255,7 @@
       const { data: cloudW } = await sb.from('weight_logs')
         .select('date,weight_kg,client_updated_at')
         .eq('trainee_id', uid).order('date', { ascending: true });
+      if (gone()) return false;
       if (Array.isArray(cloudW)) {
         const byDate = {};
         readWeights().forEach(w => { byDate[w.date] = w; });
@@ -228,7 +268,8 @@
         writeWeights(Object.values(byDate));
         try { injectWeightSlot(); } catch (e) {}
       }
-    } catch (e) { /* offline — בלי סנכרון הפעם */ }
+      return true;
+    } catch (e) { return false; /* offline — בלי סנכרון הפעם */ }
   }
 
   // ══════════ עטיפות (הדפוס מהארכיטקטורה — binding על window) ══════════
@@ -830,6 +871,110 @@
     location.reload();
   }
 
+  // ══════════ התנתקות (אלכס, 30/12/2026) ══════════
+  // מי שבחר להתנתק חוזר לעמוד הראשי והמכשיר מתנקה; הכול נשאר בחשבון. לכן מנקים **רק** אחרי
+  // שהכול נשמר בענן. לא נקרא ב-SIGNED_OUT: חיבור שפג מעצמו לא מוחק כלום מהמכשיר.
+  // דגלי dirty חיים בזיכרון ומתאפסים בטעינה, ולכן משווים מול הענן ולא סומכים עליהם.
+  async function saveAllToCloud() {
+    if (!session) return false;
+    const uid = session.user.id;
+    clearTimeout(pushTimer);
+    try {
+      await Promise.all([...inFlight]);
+      // כרטיסייה אחרת יכלה לשמור במכשיר שינוי שלא עלה, והניקוי מוחק גם אותו
+      Object.assign(meta, parse(lsGet(META_KEY)) || {});
+      const fo = parse(lsGet(FAV_OUTBOX_KEY)), wo = parse(lsGet(WEIGHT_OUTBOX_KEY));
+      const load = (set, ids) => { set.clear(); (ids || []).forEach(x => set.add(x)); };
+      if (fo) { load(pendingFavUpserts, fo.up);    load(pendingFavDeletes, fo.del); }
+      if (wo) { load(pendingWeightUpserts, wo.up); load(pendingWeightDeletes, wo.del); }
+      if (meta.pending) { await firstMerge(); if (meta.pending) return false; }
+      const { data: prof, error: e1 } = await sb.from('profiles')
+        .select('prefs_updated_at').eq('id', uid).maybeSingle();
+      if (e1) return false;
+      dirty.prefs = !!parse(lsGet(STATE_KEY)) &&
+        (!prof || !prof.prefs_updated_at || !!(meta.prefs && newer(meta.prefs, prof.prefs_updated_at)));
+      const day = parse(lsGet(DAY_KEY));
+      if (day && day.date) {
+        const { data: rows, error: e2 } = await sb.from('day_logs')
+          .select('date,client_updated_at').eq('trainee_id', uid)
+          .gte('date', day.date).lte('date', todayStr());
+        if (e2) return false;
+        const row = (rows || []).find(x => x.date === day.date);
+        dirty.day = !row || !!(meta.day && newer(meta.day, row.client_updated_at));
+        // היום עולה בתאריך שלו. הענן דוחה תאריך בן יותר משבוע (011), ואז התפריט שמוצג היום
+        // עולה בתאריך של היום, אלא אם יש בחשבון יום חדש יותר.
+        if (dirty.day && Date.parse(todayStr()) - Date.parse(day.date) > 7 * 864e5) {
+          dirty.day = !(rows || []).some(x => x.date > day.date) && !!DAY && !!session;
+          if (dirty.day) { window.saveDay(); clearTimeout(pushTimer); }
+        }
+      }
+      // פעם אחת למכשיר: לפני שהתורים נשמרו במכשיר, שינוי שלא עלה לא השאיר סימן. מעלים הכול,
+      // ורק פעם אחת, כי "חסר בענן" יכול להיות גם "נמחק ממכשיר אחר".
+      if (!meta.outbox) {
+        (parse(lsGet(FAV_KEY)) || []).forEach(f => { if (!pendingFavDeletes.has(f.fav_id)) pendingFavUpserts.add(f.fav_id); });
+        readWeights().forEach(w => { if (!(w.saved_at >= '2026-12-18') && !pendingWeightDeletes.has(w.date)) pendingWeightUpserts.add(w.date); });
+        meta.outbox = 1; saveMeta(); saveFavOutbox(); saveWeightOutbox();
+      }
+      dirty.favs = pendingFavUpserts.size > 0 || pendingFavDeletes.size > 0;
+      dirty.weight = pendingWeightUpserts.size > 0 || pendingWeightDeletes.size > 0;
+      await push();
+      return !(dirty.prefs || dirty.day || dirty.favs || dirty.weight);
+    } catch (e) { return false; }
+  }
+
+  function wipeDevice() {
+    clearTimeout(pushTimer);
+    Object.keys(dirty).forEach(k => { dirty[k] = false; });
+    [pendingFavUpserts, pendingFavDeletes, pendingWeightUpserts, pendingWeightDeletes].forEach(x => x.clear());
+    [STATE_KEY, DAY_KEY, FAV_KEY, WEIGHT_KEY, UW_KEY, FAV_INTENT_KEY, META_KEY, WEIGHT_OUTBOX_KEY, FAV_OUTBOX_KEY, JOIN_KEY]
+      .forEach(k => { try { localStorage.removeItem(k); } catch (e) {} });
+  }
+
+  const LOGOUT_TOAST_KEY = 'shapeat-logged-out';       // ההודעה מוצגת אחרי הטעינה מחדש
+  let logoutFailed = false;
+  async function logoutAndClear(btn) {
+    // המסך נעול עד הסוף: סימון ארוחה באמצע היה נמחק אחרי שהיום כבר עלה
+    const lock = on => { document.body.inert = on; btn.textContent = on ? 'מתנתקים...' : 'התנתקות'; };
+    lock(true);
+    const saved = await Promise.race([saveAllToCloud(), new Promise(r => setTimeout(() => r(false), 8000))]);
+    // ניסיון שני שנכשל: לא כולאים אף אחד בתוך החשבון, במיוחד במכשיר משותף
+    if (!saved && (!logoutFailed || !confirm('השינויים האחרונים לא נשמרו בחשבון. להתנתק בכל זאת?'))) {
+      logoutFailed = true;
+      lock(false);
+      showToastSafe('אין חיבור כרגע, נסו שוב כדי שהתפריט לא יאבד', 4000);
+      return;
+    }
+    try { await Promise.race([sb.auth.signOut(), new Promise(r => setTimeout(r, 4000))]); } catch (e) {}
+    session = null;
+    const own = lsGet(LINKED_KEY) === '2';
+    if (own) clearBrand();
+    const wipe = () => {
+      wipeDevice();
+      // signOut שנכשל משאיר את החיבור במכשיר, והטעינה הייתה מחזירה את המשתמש פנימה
+      try { Object.keys(localStorage).filter(k => /^sb-.*-auth-token/.test(k)).forEach(k => localStorage.removeItem(k)); } catch (e) {}
+      // הדפדפן משחזר ערכי שדות בטעינה מחדש
+      resetFields();
+    };
+    wipe();
+    closeAccountModal();
+    try { sessionStorage.setItem(LOGOUT_TOAST_KEY, saved ? 'saved' : 'unsaved'); } catch (e) {}
+    // ההשהיה: סגירת המודאל עושה history.back() אסינכרוני. מנקים שוב, למקרה שמשהו נשמר בינתיים.
+    setTimeout(() => {
+      wipe();
+      lsSet(LOGOUT_SIGNAL_KEY, own ? 'home' : 'stay');            // כרטיסיות אחרות נטענות מחדש
+      try { localStorage.removeItem(LOGOUT_SIGNAL_KEY); } catch (e) {}
+      if (own) reloadHome(); else location.reload();
+    }, 300);
+  }
+  // כרטיסייה אחרת עדיין מחזיקה את התפריט בזיכרון, וסימון בה היה מחזיר אותו למכשיר
+  const LOGOUT_SIGNAL_KEY = 'shapeat-logout-signal';
+  const resetFields = () => ['age', 'height', 'weight'].forEach(id => { const el = document.getElementById(id); if (el) el.value = el.defaultValue; });
+  window.addEventListener('storage', e => {
+    if (e.key !== LOGOUT_SIGNAL_KEY || !e.newValue) return;
+    session = null; resetFields();
+    if (e.newValue === 'home') reloadHome(); else location.reload();
+  });
+
   // מחזיר true רק אם הניתוק נשמר בשרת. לפני 17/12/2026 השגיאה לא נבדקה, והמתאמן קיבל
   // "נותקת" בזמן שהמאמן המשיך לראות את הנתונים. (סקירת קוד)
   async function revokeCoach() {
@@ -859,8 +1004,21 @@
   }
 
   // ══════════ מיזוג ראשוני בהתחברות: pull (ענן חדש גובר) ← push (מקומי קיים עולה) ══════════
-  async function firstMerge() {
-    await pull();
+  // meta.pending (נשמר במכשיר) = חשבון שהתחבר למכשיר בפעם הראשונה ועוד לא נקרא בהצלחה מהענן.
+  // עד שזה קורה לא מעלים כלום, וכל push/פוקוס/טעינה מנסה שוב. (סקירת קוד 30/12/2026)
+  let mergeRun = null;
+  function firstMerge() {
+    if (!mergeRun) mergeRun = Promise.race([doFirstMerge(), new Promise(r => setTimeout(r, 15000))]).finally(() => { mergeRun = null; });
+    return mergeRun;
+  }
+  async function doFirstMerge() {
+    const hadWeights = readWeights().length > 0;        // שקילות ישנות: ההשלמה החד-פעמית בהתנתקות תטפל בהן
+    const pulled = await pull();
+    if (!session) return;
+    if (meta.pending) {
+      if (!pulled) return;
+      delete meta.pending; if (!hadWeights) meta.outbox = 1; saveMeta();
+    }
     if (!meta.prefs) { meta.prefs = nowIso(); }
     if (!meta.day)   { meta.day   = nowIso(); }
     saveMeta();
@@ -870,10 +1028,11 @@
     const favs = parse(lsGet(FAV_KEY)) || [];
     if (favs.length) {
       favs.forEach(f => pendingFavUpserts.add(f.fav_id));
+      saveFavOutbox();
       dirty.favs = true;
     }
     if (pendingWeightUpserts.size || pendingWeightDeletes.size) dirty.weight = true;   // outbox שמור מלפני התנתקות
-    push();
+    await push();
   }
 
   // ══════════ מודאל "החשבון שלי" — היסטוריה (ימים מהענן) + מועדפים + ניהול חשבון ══════════
@@ -1179,21 +1338,7 @@
     const logout = document.createElement('button');
     logout.className = 'account-logout';
     logout.textContent = 'התנתקות';
-    logout.onclick = async () => {
-      // ⚠️ כאן ולא ב-SIGNED_OUT: Supabase יורה SIGNED_OUT גם לבד (טוקן שפג), ואז כוונת
-      //    חיבור באמצע התחברות הייתה נמחקת בלי שהמשתמש בחר להתנתק. (סקירת קוד 17/12/2026)
-      lsSet(JOIN_KEY, '');
-      logout.disabled = true;
-      // מה שממתין להעלאה (למשל מחיקת מועדף) חי בזיכרון בלבד: מעלים לפני שהחיבור נסגר,
-      // ולא יותר מ-3 שניות, כדי שרשת איטית לא תתקע את היציאה.
-      clearTimeout(pushTimer);
-      await Promise.race([push(), new Promise(r => setTimeout(r, 3000))]);
-      try { await sb.auth.signOut(); } catch (e) {}
-      closeAccountModal();
-      showToastSafe('התנתקת ✓ הנתונים במכשיר נשארו');
-      // טעינה מחדש כי הצבעים מוחלים רק בעלייה; ההשהיה כדי שההודעה תיקרא
-      if (lsGet(LINKED_KEY) === '2') { clearBrand(); setTimeout(reloadHome, 1200); }
-    };
+    logout.onclick = () => logoutAndClear(logout);
     const del = document.createElement('button');
     del.className = 'account-delete';
     del.textContent = 'מחיקת חשבון';
@@ -1521,7 +1666,7 @@
     try { await sb.auth.signOut(); } catch (e) {}
     try {
       localStorage.removeItem(META_KEY); localStorage.removeItem('shapeat-signup-sent');
-      localStorage.removeItem(WEIGHT_OUTBOX_KEY);
+      localStorage.removeItem(WEIGHT_OUTBOX_KEY); localStorage.removeItem(FAV_OUTBOX_KEY);
       if (uid) lsSet(META_KEY, JSON.stringify({ uid }));
     } catch (e) {}
   }
@@ -1529,7 +1674,7 @@
   // ══════════ init ══════════
   sb.auth.onAuthStateChange((evt, sess) => {
     session = sess;
-    // 🔑 החלפת חשבון באותו דפדפן (11/11/2026). התנתקות משאירה את הנתונים במכשיר — זה מכוון.
+    // 🔑 החלפת חשבון באותו דפדפן (11/11/2026). חיבור שפג, או מחיקת חשבון, משאירים את הנתונים במכשיר.
     //    אבל כשחשבון **אחר** מתחבר, firstMerge היה מעלה אליו את ההעדפות, היום והמועדפים של
     //    הקודם, ומציג לו את גרף המשקל של הקודם. ⇒ זוכרים מי התחבר אחרון; חשבון אחר מתחיל
     //    ממכשיר נקי, ואז טוען את הנתונים שלו מהענן. הענן של הקודם לא נפגע.
@@ -1542,13 +1687,13 @@
         session = null;
         Object.keys(dirty).forEach(k => { dirty[k] = false; });
         [pendingFavUpserts, pendingFavDeletes, pendingWeightUpserts, pendingWeightDeletes].forEach(x => x.clear());
-        [STATE_KEY, DAY_KEY, FAV_KEY, WEIGHT_KEY, UW_KEY, FAV_INTENT_KEY, META_KEY, WEIGHT_OUTBOX_KEY,
+        [STATE_KEY, DAY_KEY, FAV_KEY, WEIGHT_KEY, UW_KEY, FAV_INTENT_KEY, META_KEY, WEIGHT_OUTBOX_KEY, FAV_OUTBOX_KEY,
          'shapeat-coach', 'shapeat-coach-brand'].forEach(k => { try { localStorage.removeItem(k); } catch (e) {} });
-        lsSet(META_KEY, JSON.stringify({ uid: sess.user.id }));
+        lsSet(META_KEY, JSON.stringify({ uid: sess.user.id, pending: true }));
         location.reload();   // S ו-DAY שבזיכרון הם של הקודם; טעינה מחדש ⇒ INITIAL_SESSION ⇒ pull
         return;
       }
-      if (!meta.uid) { meta.uid = sess.user.id; saveMeta(); }
+      if (!meta.uid) { meta.uid = sess.user.id; meta.pending = true; saveMeta(); }
     }
     updateAccountBtn();
     try { injectWeightSlot(); } catch (e) {}   // הסלוט משתנה בין אנונימי למחובר
@@ -1568,7 +1713,9 @@
     if (evt === 'SIGNED_OUT') closeAccountModal();
     if (evt === 'INITIAL_SESSION' && sess) {
       if (pendingWeightUpserts.size || pendingWeightDeletes.size) { dirty.weight = true; }
-      pull().then(() => { if (dirty.weight) push(); });
+      if (pendingFavUpserts.size || pendingFavDeletes.size) { dirty.favs = true; }
+      if (meta.pending) firstMerge();
+      else pull().then(() => { if (dirty.weight || dirty.favs) push(); });
       // כוונת-חיבור למאמנת ששרדה טעינה מחדש של החלפת חשבון (למעלה) — אותו חלון זמן
       const ji2 = parse(lsGet(JOIN_KEY));
       if (ji2 && ji2.invite && Date.now() - ji2.ts < JOIN_MS) { lsSet(JOIN_KEY, ''); doJoin(ji2); }
@@ -1586,6 +1733,16 @@
     join: openJoin,
     revokeCoach,
   };
+
+  try {
+    const how = sessionStorage.getItem(LOGOUT_TOAST_KEY);
+    if (how) {
+      sessionStorage.removeItem(LOGOUT_TOAST_KEY);
+      showToastSafe(how === 'saved' ? 'התנתקת ✓ התפריט שלך שמור בחשבון' : 'התנתקת ✓', 6000);
+      const t = document.querySelector('.app-toast');  // חלון "לפני שמתחילים" נפתח בכל טעינה והיה מכסה אותה
+      if (t) { t.style.zIndex = '100000'; t.style.bottom = '20px'; }
+    }
+  } catch (e) {}
 
   // יום ראשון של שימוש נרשם; הבאנר יופיע רק מהיום השני / השלמת יום
   if (!lsGet('shapeat-first-seen')) lsSet('shapeat-first-seen', todayStr());
